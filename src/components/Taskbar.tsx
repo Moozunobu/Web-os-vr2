@@ -258,6 +258,7 @@ export const Taskbar: React.FC<TaskbarProps> = ({
     aboad: { icon: 'aboad', name: 'Aboad' },
     racing: { icon: 'racing', name: isJa ? 'レーシングカーゲーム' : 'Racing Car Game' },
     floppybird: { icon: 'floppybird', name: 'Floppy Bird' },
+    wsl: { icon: 'wsl', name: isJa ? 'Ubuntu WSL 端末' : 'Ubuntu WSL' },
   };
 
   const resolveIconMeta = (appId: AppID) => {

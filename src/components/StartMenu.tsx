@@ -49,6 +49,7 @@ const DEFAULT_TILE_ORDER = [
   'excel',
   'wetalks',
   'terminal',
+  'wsl',
   'paint',
   'word',
   'minecraft',
@@ -210,6 +211,7 @@ export const StartMenu: React.FC<StartMenuProps> = ({
     { id: 'settings', title: isJa ? '設定' : 'Settings', icon: 'settings', desc: isJa ? 'システムとデザインの設定' : 'Manage wallpaper and theme configs' },
     { id: 'noobstore', title: 'Abord Store', icon: 'noobstore', desc: isJa ? 'アプリの発見とインストール' : 'Discover and install apps' },
     { id: 'terminal', title: 'Terminal', icon: 'terminal', desc: isJa ? 'コマンドプロンプト' : 'Command Prompt' },
+    { id: 'wsl', title: isJa ? 'Ubuntu WSL 端末' : 'Ubuntu WSL', icon: 'wsl', desc: isJa ? 'Ubuntu WSL2 コマンド & ツール' : 'Ubuntu WSL2 Shell & Workbench' },
     { id: 'recycle', title: isJa ? 'ゴミ箱' : 'Recycle Bin', icon: 'recycle', desc: isJa ? '削除されたアイテム' : 'Recycle deleted items' },
   ];
 
@@ -232,7 +234,7 @@ export const StartMenu: React.FC<StartMenuProps> = ({
   }));
 
   const isAppInstalled = (appId: string) => {
-    if (['files', 'settings', 'noobstore', 'terminal', 'recycle'].includes(appId)) return true;
+    if (['files', 'settings', 'noobstore', 'terminal', 'wsl', 'recycle'].includes(appId)) return true;
     return installedSystemApps.includes(appId) || customWebApps.some((a) => a.id === appId);
   };
 
@@ -439,6 +441,15 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                       }`}
                     >
                       ⌨️ {isJa ? '端末' : 'Terminal'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAppClick('wsl')}
+                      className={`px-3 py-1 rounded-full transition-colors cursor-pointer ${
+                        isDarkTheme ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-black/8 hover:text-black'
+                      }`}
+                    >
+                      🐧 Ubuntu WSL
                     </button>
                     <button
                       type="button"
@@ -1183,6 +1194,31 @@ export const StartMenu: React.FC<StartMenuProps> = ({
                             <GripVertical className="w-3.5 h-3.5 text-white/40 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
                           </div>
                           <p className="text-[11px] font-bold text-white truncate">Terminal</p>
+                        </div>
+                      );
+                    }
+
+                    // Ubuntu WSL Tile
+                    if (tileId === 'wsl') {
+                      return (
+                        <div
+                          key="wsl"
+                          draggable
+                          onDragStart={(e) => handleDragStart(e, idx)}
+                          onDragOver={(e) => handleDragOver(e, idx)}
+                          onDrop={(e) => handleDrop(e, idx)}
+                          onDragEnd={() => { setDraggedIndex(null); setDragOverIndex(null); }}
+                          onClick={() => handleAppClick('wsl')}
+                          className={`h-20 bg-gradient-to-br from-[#300A24] to-[#5E2750] hover:brightness-110 p-2.5 rounded-lg cursor-pointer transition-all hover:scale-[1.01] active:scale-95 shadow-md flex flex-col justify-between group border ${
+                            isDragOver ? 'ring-2 ring-[#E95420] border-white' : 'border-[#E95420]/40'
+                          } ${isDragged ? 'opacity-30' : 'opacity-100'}`}
+                          id="tile-wsl"
+                        >
+                          <div className="flex items-center justify-between">
+                            <AppIcon id="wsl" size={22} />
+                            <GripVertical className="w-3.5 h-3.5 text-white/40 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
+                          </div>
+                          <p className="text-[11px] font-bold text-white truncate">Ubuntu WSL</p>
                         </div>
                       );
                     }

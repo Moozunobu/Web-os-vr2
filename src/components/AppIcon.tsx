@@ -971,6 +971,45 @@ export const AppIcon: React.FC<AppIconProps> = ({ id, className = '', size = 32 
           </svg>
         );
 
+      case 'wsl':
+        return (
+          <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-sm">
+            <defs>
+              <linearGradient id="wslSimpleBg" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#4A1237" />
+                <stop offset="100%" stopColor="#24071B" />
+              </linearGradient>
+            </defs>
+            <rect
+              x="12"
+              y="12"
+              width="76"
+              height="76"
+              rx="18"
+              fill="url(#wslSimpleBg)"
+              stroke="#E95420"
+              strokeWidth="3"
+            />
+            <path
+              d="M 30 39 L 47 50 L 30 61"
+              fill="none"
+              stroke="#E95420"
+              strokeWidth="6.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <line
+              x1="52"
+              y1="61"
+              x2="70"
+              y2="61"
+              stroke="#FFFFFF"
+              strokeWidth="6.5"
+              strokeLinecap="round"
+            />
+          </svg>
+        );
+
       default:
         // Fallback generic file/app icon
         return (

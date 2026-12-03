@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AppIcon } from './AppIcon';
 import { DesktopItem } from '../types';
 import { Folder, Plus, ArrowUpRight, Trash2, Edit2, X, Sparkles, MoveRight, ExternalLink, Play } from 'lucide-react';
 import { findAvailableGridSpot } from '../utils/grid';
+import { clampMenuPosition, useTouchLongPress } from '../utils/longPress';
 
 interface FolderViewWindowProps {
   folder: DesktopItem;
@@ -26,13 +27,31 @@ export const FolderViewWindow: React.FC<FolderViewWindowProps> = ({
   const [folderTitle, setFolderTitle] = useState(folder.title);
   const [showAddAppModal, setShowAddAppModal] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: DesktopItem } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const longPressItemRef = useRef<DesktopItem | null>(null);
 
-  // Close context menu on window click
+  const itemLongPress = useTouchLongPress<HTMLDivElement>({
+    onLongPress: (clientX, clientY) => {
+      const targetItem = longPressItemRef.current;
+      if (!targetItem) return;
+      const pos = clampMenuPosition(clientX, clientY, 190, 170);
+      setContextMenu({ ...pos, item: targetItem });
+    },
+    delay: 480,
+    moveThreshold: 12,
+  });
+
+  // Close context menu on outside pointerdown
   useEffect(() => {
-    const handleGlobalClick = () => setContextMenu(null);
-    window.addEventListener('click', handleGlobalClick);
-    return () => window.removeEventListener('click', handleGlobalClick);
-  }, []);
+    if (!contextMenu) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      if (itemLongPress.shouldSuppressClick()) return;
+      setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [contextMenu, itemLongPress]);
 
   // Items currently inside this folder
   const folderContents = allItems.filter(
@@ -203,7 +222,10 @@ export const FolderViewWindow: React.FC<FolderViewWindowProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto flex-1 min-h-[280px]">
+        <div
+          className="p-6 overflow-y-auto flex-1 min-h-[280px]"
+          onScroll={() => itemLongPress.cancelPending()}
+        >
           {folderContents.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-12 px-4 border-2 border-dashed border-slate-700/60 rounded-xl bg-slate-800/30">
               <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 mb-4">
@@ -230,10 +252,20 @@ export const FolderViewWindow: React.FC<FolderViewWindowProps> = ({
               {folderContents.map((item) => (
                 <div
                   key={item.id}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse') return;
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest('button')) return;
+                    longPressItemRef.current = item;
+                    itemLongPress.handlers.onPointerDown(e);
+                  }}
+                  onPointerMove={itemLongPress.handlers.onPointerMove}
+                  onPointerUp={itemLongPress.handlers.onPointerUp}
+                  onPointerCancel={itemLongPress.handlers.onPointerCancel}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    setContextMenu({ x: e.clientX, y: e.clientY, item });
+                    setContextMenu({ ...clampMenuPosition(e.clientX, e.clientY, 190, 170), item });
                   }}
                   className="group relative bg-slate-800/80 hover:bg-slate-800 border border-slate-700 hover:border-blue-500/60 rounded-xl p-3 flex flex-col items-center text-center transition-all duration-200 hover:shadow-lg hover:shadow-blue-500/10"
                 >
@@ -318,6 +350,7 @@ export const FolderViewWindow: React.FC<FolderViewWindowProps> = ({
       {/* Item Context Menu */}
       {contextMenu && (
         <div
+          ref={menuRef}
           style={{
             position: 'fixed',
             left: `${contextMenu.x}px`,
@@ -325,6 +358,13 @@ export const FolderViewWindow: React.FC<FolderViewWindowProps> = ({
             zIndex: 9999,
           }}
           className="pointer-events-auto bg-slate-900 text-slate-100 rounded-xl shadow-2xl border border-slate-700 py-1.5 min-w-[170px] text-xs font-medium animate-in fade-in zoom-in-95 duration-100"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClickCapture={(e) => {
+            if (itemLongPress.shouldSuppressClick()) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
           onClick={(e) => e.stopPropagation()}
         >
           <button

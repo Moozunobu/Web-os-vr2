@@ -298,6 +298,22 @@ export const SYSTEM_STORE_APPS: StoreAppInfo[] = [
     bannerGradient: 'from-purple-700/30 via-indigo-900/20 to-zinc-950',
     badge: 'NEW',
   },
+  {
+    id: 'wsl',
+    titleJa: 'Ubuntu WSL ターミナル (WSL2)',
+    titleEn: 'Ubuntu WSL Terminal (WSL2)',
+    icon: 'wsl',
+    category: 'devtools',
+    categoryLabelJa: '開発ツール',
+    developer: 'Abord Linux Subsystem',
+    size: '4.6 MB',
+    descriptionJa: 'Ubuntu 24.04 LTS 風コマンドプロンプトに加え、WeTalks接続監視・URL生成・Wi-Fiパスワード生成・リアルタイム画面調整を備えたWSL2統合環境。',
+    descriptionEn: 'Ubuntu 24.04 LTS WSL2 terminal with WeTalks live health probe, URL builder, Wi-Fi password generator, and display calibration tools.',
+    featuresJa: ['Ubuntu Bash 風コマンド操作', 'WeTalks 接続ステータス監視', 'URL生成 & Wi-Fi暗号鍵生成', '明るさ・夜間ライト・画面設定'],
+    featuresEn: ['Ubuntu bash CLI shell', 'Live WeTalks health probe', 'URL & Wi-Fi password generator', 'Live screen & theme controls'],
+    bannerGradient: 'from-[#300A24]/60 via-[#5E2750]/30 to-zinc-950',
+    badge: 'NEW',
+  },
 ];
 
 export const getInstalledSystemAppIds = (): string[] => {

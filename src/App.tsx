@@ -13,8 +13,9 @@ import { DesktopWidgets } from './components/DesktopWidgets';
 import { FolderViewWindow } from './components/FolderViewWindow';
 import { TaskViewModal } from './components/TaskViewModal';
 import { findAvailableGridSpot, resolveOverlappingItems } from './utils/grid';
+import { clampMenuPosition, useTouchLongPress } from './utils/longPress';
 import { buildApiUrl, resolveWeTalksApiBaseUrl, resolveWsBaseUrl, rotateWorkerUrlOnRateLimit } from './config/backend';
-import { FolderPlus, Grid, Settings as SettingsIcon, CloudSun, Clock as ClockIcon, StickyNote as StickyNoteIcon, Wifi, Volume2, VolumeX, Sun, Moon, Power, RotateCw, Lock, BellOff } from 'lucide-react';
+import { FilePlus, FolderPlus, Grid, Settings as SettingsIcon, CloudSun, Clock as ClockIcon, StickyNote as StickyNoteIcon, Wifi, Volume2, VolumeX, Sun, Moon, Power, RotateCw, Lock, BellOff } from 'lucide-react';
 
 // App Components
 import { BrowserApp } from './components/apps/BrowserApp';
@@ -23,6 +24,7 @@ import { CalculatorApp } from './components/apps/CalculatorApp';
 import { PaintApp } from './components/apps/PaintApp';
 import { FileManagerApp } from './components/apps/FileManagerApp';
 import { TerminalApp } from './components/apps/TerminalApp';
+import { WslTerminalApp } from './components/apps/WslTerminalApp';
 import { ExcelApp } from './components/apps/ExcelApp';
 import { SettingsApp } from './components/apps/SettingsApp';
 import { WordApp } from './components/apps/WordApp';
@@ -82,6 +84,7 @@ const getLocalizedAppTitle = (appId: AppID | string, language: 'ja' | 'en' = 'ja
     case 'racing': return isJa ? 'レーシングカーゲーム' : 'Racing Car Game';
     case 'floppybird': return 'Floppy Bird';
     case 'geoguessr': return 'GeoGuessr';
+    case 'wsl': return isJa ? 'Ubuntu WSL ターミナル' : 'Ubuntu WSL Terminal';
     default: return defaultTitle || appId;
   }
 };
@@ -591,6 +594,25 @@ export default function App() {
         minWidth: 640,
         minHeight: 460,
       },
+      {
+        id: 'wsl',
+        title: 'Ubuntu WSL Terminal',
+        icon: 'wsl',
+        isOpen: false,
+        isMinimized: false,
+        isMaximized: false,
+        x: 104,
+        y: 52,
+        width: 960,
+        height: 620,
+        prevX: 0,
+        prevY: 0,
+        prevWidth: 0,
+        prevHeight: 0,
+        zIndex: 10,
+        minWidth: 540,
+        minHeight: 380,
+      },
     ];
   };
 
@@ -705,11 +727,22 @@ export default function App() {
       const saved = localStorage.getItem('webos_pinned_apps');
       if (saved) {
         const parsed = JSON.parse(saved) as AppID[];
-        return Array.isArray(parsed) && parsed.length > 0 ? parsed : ['files', 'settings', 'noobstore'];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          if (localStorage.getItem('webos_seeded_wsl_pin_v1') !== '1') {
+            localStorage.setItem('webos_seeded_wsl_pin_v1', '1');
+            if (!parsed.includes('wsl')) {
+              const next = [...parsed, 'wsl'];
+              localStorage.setItem('webos_pinned_apps', JSON.stringify(next));
+              return next;
+            }
+          }
+          return parsed;
+        }
       }
-      return ['files', 'settings', 'noobstore'];
+      localStorage.setItem('webos_seeded_wsl_pin_v1', '1');
+      return ['files', 'settings', 'noobstore', 'wsl'];
     } catch {
-      return ['files', 'settings', 'noobstore'];
+      return ['files', 'settings', 'noobstore', 'wsl'];
     }
   });
 
@@ -755,6 +788,26 @@ export default function App() {
   const [activeFolder, setActiveFolder] = useState<DesktopItem | null>(null);
   const [fileManagerFolderTarget, setFileManagerFolderTarget] = useState<string | null>(null);
   const [desktopContextMenu, setDesktopContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const desktopMenuRef = useRef<HTMLDivElement>(null);
+
+  const desktopLongPress = useTouchLongPress<HTMLDivElement>({
+    onLongPress: (clientX, clientY) => {
+      setDesktopContextMenu(clampMenuPosition(clientX, clientY, 230, 320));
+    },
+    delay: 480,
+    moveThreshold: 12,
+  });
+
+  useEffect(() => {
+    if (!desktopContextMenu) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (desktopMenuRef.current && desktopMenuRef.current.contains(e.target as Node)) return;
+      if (desktopLongPress.shouldSuppressClick()) return;
+      setDesktopContextMenu(null);
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [desktopContextMenu, desktopLongPress]);
 
   useEffect(() => {
     try {
@@ -812,6 +865,17 @@ export default function App() {
           window.dispatchEvent(new Event('webos_installed_apps_changed'));
         }
 
+        // One-time seed so Ubuntu WSL Terminal is immediately available on Desktop, Start Menu & Dock
+        const isWslSeeded = localStorage.getItem('webos_seeded_wsl_v1') === '1';
+        if (!isWslSeeded) {
+          if (!installedSysApps.includes('wsl')) {
+            installedSysApps = [...installedSysApps, 'wsl'];
+            localStorage.setItem('webos_installed_system_apps', JSON.stringify(installedSysApps));
+            window.dispatchEvent(new Event('webos_installed_apps_changed'));
+          }
+          localStorage.setItem('webos_seeded_wsl_v1', '1');
+        }
+
         const stored = localStorage.getItem('webos_desktop_items_v2');
         if (stored) {
           const parsedRaw = JSON.parse(stored);
@@ -840,6 +904,7 @@ export default function App() {
           const hasRacing = parsed.some((item) => item.id === 'racing' || item.appId === 'racing');
           const hasGeo = parsed.some((item) => item.id === 'geoguessr' || item.appId === 'geoguessr');
           const hasVSCode = parsed.some((item) => item.id === 'vscode' || item.appId === 'vscode');
+          const hasWsl = parsed.some((item) => item.id === 'wsl' || item.appId === 'wsl');
 
           if (!hasRecycle) {
             parsed.push({ id: 'recycle', appId: 'recycle', title: 'Recycle Bin', icon: 'recycle', type: 'recycle', x: 24, y: 24 });
@@ -870,6 +935,11 @@ export default function App() {
           if (!isVSCodeSeeded && !hasVSCode) {
             const vscodeSpot = findAvailableGridSpot(parsed);
             parsed.push({ id: 'vscode', appId: 'vscode', title: 'VS Code', icon: 'vscode', type: 'app', x: vscodeSpot.x, y: vscodeSpot.y });
+            changed = true;
+          }
+          if (!isWslSeeded && !hasWsl) {
+            const wslSpot = findAvailableGridSpot(parsed);
+            parsed.push({ id: 'wsl', appId: 'wsl', title: 'Ubuntu WSL', icon: 'wsl', type: 'app', x: wslSpot.x, y: wslSpot.y });
             changed = true;
           }
 
@@ -937,6 +1007,8 @@ export default function App() {
           defaults.push({ id: 'geoguessr', appId: 'geoguessr', title: 'GeoGuessr', icon: 'geoguessr', type: 'app', x: geoSpot.x, y: geoSpot.y });
           const vscodeSpot = findAvailableGridSpot(defaults);
           defaults.push({ id: 'vscode', appId: 'vscode', title: 'VS Code', icon: 'vscode', type: 'app', x: vscodeSpot.x, y: vscodeSpot.y });
+          const wslSpot = findAvailableGridSpot(defaults);
+          defaults.push({ id: 'wsl', appId: 'wsl', title: 'Ubuntu WSL', icon: 'wsl', type: 'app', x: wslSpot.x, y: wslSpot.y });
           localStorage.setItem('webos_desktop_items_v2', JSON.stringify(defaults));
           setDesktopItems(defaults);
         }
@@ -952,15 +1024,27 @@ export default function App() {
       }
     };
 
+    const handleArrangeIconsEvent = () => {
+      setDesktopItems((prev) => {
+        const { items: rearranged } = resolveOverlappingItems(prev);
+        try {
+          localStorage.setItem('webos_desktop_items_v2', JSON.stringify(rearranged));
+        } catch {}
+        return rearranged;
+      });
+    };
+
     loadItems();
     const handleDesktopChange = () => {
       setTimeout(loadItems, 0);
     };
     window.addEventListener('webos_desktop_items_changed', handleDesktopChange);
     window.addEventListener('webos_launch_custom_app', handleLaunchCustom);
+    window.addEventListener('webos_arrange_desktop_icons', handleArrangeIconsEvent);
     return () => {
       window.removeEventListener('webos_desktop_items_changed', handleDesktopChange);
       window.removeEventListener('webos_launch_custom_app', handleLaunchCustom);
+      window.removeEventListener('webos_arrange_desktop_icons', handleArrangeIconsEvent);
     };
   }, []);
 
@@ -1036,6 +1120,67 @@ export default function App() {
       return updated;
     });
     window.dispatchEvent(new Event('webos_desktop_items_changed'));
+  };
+
+  const handleCreateDesktopTextFile = () => {
+    let existingFiles: VirtualFile[] = [];
+    try {
+      const stored = localStorage.getItem('webos_files');
+      if (stored) existingFiles = JSON.parse(stored);
+    } catch {
+      existingFiles = [];
+    }
+
+    const baseName = 'NewDocument';
+    let candidate = `${baseName}.txt`;
+    let counter = 2;
+    const isNameTaken = (name: string) =>
+      existingFiles.some((f) => f.path === 'Desktop' && f.name.toLowerCase() === name.toLowerCase()) ||
+      desktopItems.some((d) => !d.isDeleted && !d.folderId && d.title.toLowerCase() === name.toLowerCase());
+
+    while (isNameTaken(candidate)) {
+      candidate = `${baseName} (${counter}).txt`;
+      counter++;
+    }
+
+    const initialContent = '';
+    const newVirtualFile: VirtualFile = {
+      name: candidate,
+      path: 'Desktop',
+      type: 'txt',
+      content: initialContent,
+      createdAt: new Date().toISOString(),
+    };
+
+    try {
+      localStorage.setItem('webos_files', JSON.stringify([...existingFiles, newVirtualFile]));
+      window.dispatchEvent(new Event('webos_fs_updated'));
+    } catch (e) {
+      console.error(e);
+    }
+
+    const spot = findAvailableGridSpot(desktopItems);
+    const newDesktopFile: DesktopItem = {
+      id: 'file-' + Date.now(),
+      title: candidate,
+      icon: 'doc-txt',
+      type: 'file',
+      fileName: candidate,
+      x: spot.x,
+      y: spot.y,
+    };
+
+    setDesktopItems((prev) => {
+      const updated = [...prev, newDesktopFile];
+      try {
+        localStorage.setItem('webos_desktop_items_v2', JSON.stringify(updated));
+      } catch (e) {
+        console.error(e);
+      }
+      return updated;
+    });
+    window.dispatchEvent(new Event('webos_desktop_items_changed'));
+    handleOpenFileInNotepad(candidate, initialContent);
   };
 
   const handleRenameItem = (id: string, newTitle: string) => {
@@ -1149,6 +1294,10 @@ export default function App() {
           showDesktopNotesWidget: parsed.showDesktopNotesWidget ?? false,
           desktopWidgetPositions: parsed.desktopWidgetPositions,
           fullscreenImage: parsed.fullscreenImage,
+          screenBrightness: parsed.screenBrightness ?? 100,
+          screenContrast: parsed.screenContrast ?? 100,
+          screenSaturate: parsed.screenSaturate ?? 100,
+          screenNightLight: parsed.screenNightLight ?? 0,
         };
       }
       // Migrate legacy keys if present
@@ -1286,10 +1435,16 @@ export default function App() {
   const [isDoNotDisturb, setIsDoNotDisturb] = useState(false);
   const isDoNotDisturbRef = useRef(false);
   isDoNotDisturbRef.current = isDoNotDisturb;
-  const [screenBrightness, setScreenBrightness] = useState(100);
+  const [screenBrightness, setScreenBrightness] = useState<number>(() => settings.screenBrightness ?? 100);
   const [systemVolume, setSystemVolume] = useState(75);
   const [isTaskbarHidden, setIsTaskbarHidden] = useState(false);
   const [activeWallpaperSrc, setActiveWallpaperSrc] = useState<string>(settings.wallpaper || WALLPAPERS[0].url);
+
+  useEffect(() => {
+    if (settings.screenBrightness !== undefined && settings.screenBrightness !== screenBrightness) {
+      setScreenBrightness(settings.screenBrightness);
+    }
+  }, [settings.screenBrightness]);
 
   useEffect(() => {
     setActiveWallpaperSrc(settings.wallpaper || WALLPAPERS[0].url);
@@ -2879,9 +3034,10 @@ export default function App() {
           id="desktop-icons-area"
           onContextMenu={(e) => {
             e.preventDefault();
-            setDesktopContextMenu({ x: e.clientX, y: e.clientY });
+            setDesktopContextMenu(clampMenuPosition(e.clientX, e.clientY, 230, 320));
           }}
           onClick={() => {
+            if (desktopLongPress.shouldSuppressClick()) return;
             if (desktopContextMenu) setDesktopContextMenu(null);
           }}
         >
@@ -2892,7 +3048,20 @@ export default function App() {
             language={settings.language}
           />
 
-          <div className="relative w-full h-full pointer-events-auto">
+          <div
+            className="relative w-full h-full pointer-events-auto"
+            onPointerDown={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('input, textarea, select, button, [id^="desktop-shortcut-"]')) return;
+              if (desktopContextMenu && !desktopLongPress.shouldSuppressClick()) {
+                setDesktopContextMenu(null);
+              }
+              desktopLongPress.handlers.onPointerDown(e);
+            }}
+            onPointerMove={desktopLongPress.handlers.onPointerMove}
+            onPointerUp={desktopLongPress.handlers.onPointerUp}
+            onPointerCancel={desktopLongPress.handlers.onPointerCancel}
+          >
             {desktopItems
               .filter((item) => !item.isDeleted && !item.folderId)
               .map((item) => {
@@ -2927,6 +3096,7 @@ export default function App() {
         {/* Desktop Background Context Menu */}
         {desktopContextMenu && (
           <div
+            ref={desktopMenuRef}
             style={{
               position: 'fixed',
               left: `${desktopContextMenu.x}px`,
@@ -2940,6 +3110,13 @@ export default function App() {
                   : 'bg-[#fafafa]/95 text-zinc-800 border-black/12'
                 : 'bg-slate-900/95 text-slate-100 border-slate-700'
             }`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClickCapture={(e) => {
+              if (desktopLongPress.shouldSuppressClick()) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -2953,6 +3130,19 @@ export default function App() {
             >
               <FolderPlus className="w-4 h-4 text-amber-400" />
               <span>{settings.language === 'ja' ? '新しいフォルダ' : 'New Folder'}</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setDesktopContextMenu(null);
+                handleCreateDesktopTextFile();
+              }}
+              className={`w-full text-left px-3.5 py-2 flex items-center gap-2.5 transition-colors ${
+                isUbuntuShell ? 'hover:bg-[#E95420] hover:text-white' : 'hover:bg-slate-800 text-white'
+              }`}
+            >
+              <FilePlus className="w-4 h-4 text-sky-400" />
+              <span>{settings.language === 'ja' ? '新しいテキストファイル' : 'New Text File'}</span>
             </button>
 
             <button
@@ -3154,6 +3344,24 @@ export default function App() {
                     onNotify={(sender, text) => triggerWebOSNotification(sender, text)}
                     pendingBatPayload={terminalBatPayload}
                     onBatPayloadConsumed={() => setTerminalBatPayload(null)}
+                  />
+                )}
+                {win.id === 'wsl' && (
+                  <WslTerminalApp
+                    settings={settings}
+                    onUpdateSettings={handleUpdateSettings}
+                    onLaunchApp={(appId) => handleLaunchApp(appId as AppID)}
+                    onCloseWindow={handleCloseWindow}
+                    onOpenFile={handleOpenFileInNotepad}
+                    onNotify={(sender, text) => triggerWebOSNotification(sender, text)}
+                    screenBrightness={screenBrightness}
+                    onChangeScreenBrightness={(val) => {
+                      setScreenBrightness(val);
+                    }}
+                    isTaskbarHidden={isTaskbarHidden}
+                    onToggleTaskbarHidden={(hidden) => {
+                      setIsTaskbarHidden((prev) => (hidden !== undefined ? hidden : !prev));
+                    }}
                   />
                 )}
                 {win.id === 'excel' && <ExcelApp />}
@@ -3559,9 +3767,13 @@ export default function App() {
                     <input
                       type="range"
                       min={35}
-                      max={100}
+                      max={130}
                       value={screenBrightness}
-                      onChange={(e) => setScreenBrightness(Number(e.target.value))}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setScreenBrightness(val);
+                        handleUpdateSettings({ ...settings, screenBrightness: val });
+                      }}
                       className="flex-1 accent-[#E95420] h-1.5 cursor-pointer"
                     />
                   </div>
@@ -3960,6 +4172,36 @@ export default function App() {
       fullscreenImage={settings.fullscreenImage}
       language={settings.language}
     />
+
+    {/* Global Display Calibration & Night Light Overlay */}
+    {(screenBrightness !== 100 ||
+      (settings.screenContrast ?? 100) !== 100 ||
+      (settings.screenSaturate ?? 100) !== 100 ||
+      (settings.screenNightLight ?? 0) > 0) && (
+      <>
+        {(screenBrightness !== 100 ||
+          (settings.screenContrast ?? 100) !== 100 ||
+          (settings.screenSaturate ?? 100) !== 100) && (
+          <div
+            className="fixed inset-0 pointer-events-none z-[999997]"
+            style={{
+              backdropFilter: `brightness(${screenBrightness / 100}) contrast(${(settings.screenContrast ?? 100) / 100}) saturate(${(settings.screenSaturate ?? 100) / 100})`,
+              WebkitBackdropFilter: `brightness(${screenBrightness / 100}) contrast(${(settings.screenContrast ?? 100) / 100}) saturate(${(settings.screenSaturate ?? 100) / 100})`,
+            }}
+          />
+        )}
+        {(settings.screenNightLight ?? 0) > 0 && (
+          <div
+            className="fixed inset-0 pointer-events-none z-[999998] transition-opacity duration-150"
+            style={{
+              backgroundColor: 'rgba(255, 146, 48, 1)',
+              opacity: ((settings.screenNightLight ?? 0) / 100) * 0.45,
+              mixBlendMode: 'multiply',
+            }}
+          />
+        )}
+      </>
+    )}
   </div>
   );
 }

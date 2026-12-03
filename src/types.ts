@@ -27,6 +27,7 @@ export type AppID =
   | 'racing'
   | 'floppybird'
   | 'geoguessr'
+  | 'wsl'
   | string;
 
 export interface VirtualDesktop {
@@ -94,6 +95,10 @@ export interface SettingsState {
   showDesktopNotesWidget?: boolean; // Show sticky notes widget on Desktop
   desktopWidgetPositions?: Record<string, { x: number; y: number }>; // Saved desktop coordinates for widgets
   fullscreenImage?: string; // Image for fullscreen display when C key is pressed
+  screenBrightness?: number; // Screen brightness percentage (35 to 130)
+  screenContrast?: number; // Screen contrast percentage (70 to 140)
+  screenSaturate?: number; // Screen saturation percentage (50 to 150)
+  screenNightLight?: number; // Warm blue-light filter percentage (0 to 70)
 }
 
 export interface DesktopIconDef {

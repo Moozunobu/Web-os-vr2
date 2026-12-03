@@ -447,7 +447,7 @@ export const Window: React.FC<WindowProps> = ({
               {icon === 'powerpoint' && <span className="text-xs shrink-0 select-none">🍊</span>}
               {icon === 'sprout' && <span className="text-xs shrink-0 select-none">🌱</span>}
               {icon === 'aboad' && <span className="text-xs shrink-0 select-none">🌐</span>}
-              {(icon === 'racing' || icon === 'floppybird' || icon === 'vscode' || icon.startsWith('cweb-') || icon.startsWith('custom-app-')) && (
+              {(icon === 'wsl' || icon === 'racing' || icon === 'floppybird' || icon === 'vscode' || icon.startsWith('cweb-') || icon.startsWith('custom-app-')) && (
                 <AppIcon id={icon} size={15} className="shrink-0" />
               )}
               <span className="text-xs font-medium truncate tracking-tight text-gray-700 dark:text-gray-200">{title}</span>
@@ -475,7 +475,7 @@ export const Window: React.FC<WindowProps> = ({
                   {icon === 'powerpoint' && <span className="text-sm shrink-0 select-none">🍊</span>}
                   {icon === 'sprout' && <span className="text-sm shrink-0 select-none">🌱</span>}
                   {icon === 'aboad' && <span className="text-sm shrink-0 select-none">🌐</span>}
-                  {(icon === 'racing' || icon === 'floppybird' || icon === 'vscode' || icon === 'geoguessr' || icon.startsWith('cweb-') || icon.startsWith('custom-app-')) && (
+                  {(icon === 'wsl' || icon === 'racing' || icon === 'floppybird' || icon === 'vscode' || icon === 'geoguessr' || icon.startsWith('cweb-') || icon.startsWith('custom-app-')) && (
                     <AppIcon id={icon} size={16} className="shrink-0" />
                   )}
                 </>
@@ -558,7 +558,7 @@ export const Window: React.FC<WindowProps> = ({
                   {icon === 'powerpoint' && <span className="w-4.5 h-4.5 shrink-0 select-none">🍊</span>}
                   {icon === 'sprout' && <span className="w-4.5 h-4.5 shrink-0 select-none">🌱</span>}
                   {icon === 'aboad' && <span className="w-4.5 h-4.5 shrink-0 select-none">🌐</span>}
-                  {(icon === 'racing' || icon === 'floppybird' || icon === 'vscode' || icon.startsWith('cweb-') || icon.startsWith('custom-app-')) && (
+                  {(icon === 'wsl' || icon === 'racing' || icon === 'floppybird' || icon === 'vscode' || icon.startsWith('cweb-') || icon.startsWith('custom-app-')) && (
                     <AppIcon id={icon} size={17} className="shrink-0" />
                   )}
                   <span

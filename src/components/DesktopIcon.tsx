@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { AppIcon } from './AppIcon';
 import { Edit2, Trash2, Folder, FolderPlus, MoveRight } from 'lucide-react';
+import { clampMenuPosition } from '../utils/longPress';
 
 interface DesktopIconProps {
   id: string; // AppID or file name
@@ -49,9 +50,12 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
 
   const iconRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const dragStartRef = useRef({ x: 0, y: 0, iconX: 0, iconY: 0 });
   const hasMovedRef = useRef(false);
-  const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
 
   // Keep local position in sync with props when not dragging
   useEffect(() => {
@@ -65,6 +69,14 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
     setEditTitle(title);
   }, [title]);
 
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
+
   // Handle double clicking / opening
   const handleOpenAction = () => {
     if (isEditing) return;
@@ -73,12 +85,19 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
 
   // Pointer Down (Mouse & Touch)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     if (isEditing) return;
     // Close context menu if open
     setShowMenu(false);
 
     // Only allow left click (button 0) for dragging
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressTriggeredRef.current = false;
 
     // Set dragging context
     setIsDragging(true);
@@ -90,36 +109,50 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
       iconY: localPos.y,
     };
 
-    iconRef.current?.setPointerCapture(e.pointerId);
+    try {
+      iconRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture failures
+    }
 
-    // Set long press timer for touch devices
-    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+    // Set long press timer for touch / pen devices
+    if (e.pointerType !== 'mouse') {
+      const startX = e.clientX;
+      const startY = e.clientY;
       longPressTimerRef.current = setTimeout(() => {
-        // Trigger long press context menu
-        setMenuPos({ x: e.clientX, y: e.clientY });
+        longPressTimerRef.current = null;
+        longPressTriggeredRef.current = true;
+        suppressClickUntilRef.current = Date.now() + 900;
+        setIsDragging(false);
+        setMenuPos(clampMenuPosition(startX, startY, 190, 260));
         setShowMenu(true);
-        // Vibrate if supported
-        if (navigator.vibrate) {
-          navigator.vibrate(50);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(35);
+          } catch {
+            // Ignore
+          }
         }
-      }, 600);
+      }, 480);
     }
   };
 
   // Pointer Move
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
+    if (!isDragging || longPressTriggeredRef.current) return;
 
     const deltaX = e.clientX - dragStartRef.current.x;
     const deltaY = e.clientY - dragStartRef.current.y;
+    const threshold = e.pointerType === 'mouse' ? 5 : 12;
 
-    // Check if pointer moved significantly
-    if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) {
-      hasMovedRef.current = true;
-      if (longPressTimerRef.current) {
-        clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
-      }
+    if (!hasMovedRef.current && Math.hypot(deltaX, deltaY) <= threshold) {
+      return;
+    }
+
+    hasMovedRef.current = true;
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
     }
 
     // Update real-time position
@@ -131,15 +164,28 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
 
   // Pointer Up
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
-
-    setIsDragging(false);
-    iconRef.current?.releasePointerCapture(e.pointerId);
-
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+
+    try {
+      if (iconRef.current?.hasPointerCapture(e.pointerId)) {
+        iconRef.current.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+
+    if (longPressTriggeredRef.current) {
+      setIsDragging(false);
+      longPressTriggeredRef.current = false;
+      suppressClickUntilRef.current = Date.now() + 450;
+      return;
+    }
+
+    if (!isDragging) return;
+    setIsDragging(false);
 
     // If it was just a quick tap/click without moving
     if (!hasMovedRef.current) {
@@ -162,12 +208,28 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
     }
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    try {
+      if (iconRef.current?.hasPointerCapture(e.pointerId)) {
+        iconRef.current.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    longPressTriggeredRef.current = false;
+    setIsDragging(false);
+  };
+
   // Handle Right Click (Desktop Context Menu)
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (isEditing) return;
-    setMenuPos({ x: e.clientX, y: e.clientY });
+    setMenuPos(clampMenuPosition(e.clientX, e.clientY, 190, 260));
     setShowMenu(true);
   };
 
@@ -181,15 +243,16 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
     }
   };
 
-  // Close context menu on click outside
+  // Close context menu on outside pointerdown (avoids synthetic click race after touch long-press)
   useEffect(() => {
-    const closeAll = () => {
+    if (!showMenu) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      if (longPressTriggeredRef.current || Date.now() < suppressClickUntilRef.current) return;
       setShowMenu(false);
     };
-    if (showMenu) {
-      window.addEventListener('click', closeAll);
-    }
-    return () => window.removeEventListener('click', closeAll);
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
   }, [showMenu]);
 
   return (
@@ -199,6 +262,7 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onContextMenu={handleContextMenu}
         style={{
           position: 'absolute',
@@ -254,13 +318,21 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
       {/* Floating Custom Context Menu */}
       {showMenu && (
         <div
+          ref={menuRef}
           style={{
             position: 'fixed',
             left: `${menuPos.x}px`,
             top: `${menuPos.y}px`,
             zIndex: 9999,
           }}
-          className="bg-white/95 backdrop-blur-md text-gray-800 rounded-lg shadow-xl border border-gray-200/50 py-1.5 min-w-[140px] text-xs font-medium animate-in fade-in zoom-in-95 duration-100"
+          className="bg-white/95 backdrop-blur-md text-gray-800 rounded-lg shadow-xl border border-gray-200/50 py-1.5 min-w-[160px] text-xs font-medium animate-in fade-in zoom-in-95 duration-100"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClickCapture={(e) => {
+            if (longPressTriggeredRef.current || Date.now() < suppressClickUntilRef.current) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
           onClick={(e) => e.stopPropagation()}
         >
           <button
