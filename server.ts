@@ -1254,12 +1254,16 @@ app.post('/api/wetalks/messages', async (req, res) => {
   try {
     const { id, room_id, text, image_base64, reply_to, created_at } = req.body || {};
     const cleanText = String(text || '').trim();
-    const cleanImage = typeof image_base64 === 'string' ? image_base64.trim() : '';
+    let cleanImage = typeof image_base64 === 'string' ? image_base64.trim() : '';
     if (!room_id || (!cleanText && !cleanImage)) {
       return res.status(400).json({ error: 'Missing fields' });
     }
     if (cleanImage) {
-      if (!/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i.test(cleanImage)) {
+      cleanImage = cleanImage.replace(
+        /^(data:image\/[a-z0-9.+-]+(?:;[^;,]+)*;base64,)\s*([\s\S]+)$/i,
+        (_, prefix, b64) => prefix + b64.replace(/\s+/g, '')
+      );
+      if (!/^data:image\/(png|jpeg|jpg|gif|webp|bmp|avif|heic|heif)(?:;[^;,]+)*;base64,[A-Za-z0-9+/=]+$/i.test(cleanImage)) {
         return res.status(400).json({ error: '無効な画像形式です。' });
       }
       if (cleanImage.length > 5 * 1024 * 1024) {

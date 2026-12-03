@@ -899,9 +899,20 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         return changed;
       }
 
+      let memoryDbFallback = null;
+
       function getLocalDB() {
-        const raw = localStorage.getItem(DB_KEY);
         const deletedIds = getDeletedRoomIds();
+        if (memoryDbFallback && typeof memoryDbFallback === 'object') {
+          if (!Array.isArray(memoryDbFallback.rooms)) memoryDbFallback.rooms = [];
+          memoryDbFallback.rooms = memoryDbFallback.rooms.filter(r => r && r.id && !deletedIds.includes(r.id));
+          if (!memoryDbFallback.messages || typeof memoryDbFallback.messages !== 'object') memoryDbFallback.messages = {};
+          return memoryDbFallback;
+        }
+        let raw = null;
+        try {
+          raw = localStorage.getItem(DB_KEY);
+        } catch (e) {}
         if (raw) {
           try {
             const parsed = JSON.parse(raw);
@@ -918,14 +929,18 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
                 changed = true;
               }
             });
+            memoryDbFallback = parsed;
             if (changed) {
-              localStorage.setItem(DB_KEY, JSON.stringify(parsed));
+              saveLocalDB(parsed);
             }
             return parsed;
           } catch(e) {}
         }
         const defaultDB = { rooms: [], messages: {} };
-        localStorage.setItem(DB_KEY, JSON.stringify(defaultDB));
+        memoryDbFallback = defaultDB;
+        try {
+          localStorage.setItem(DB_KEY, JSON.stringify(defaultDB));
+        } catch (e) {}
         return defaultDB;
       }
 
@@ -1022,8 +1037,66 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         }
       }
 
+      function cloneCompactDbForStorage(db, maxCachedImages, maxMsgsPerRoom, keepPendingOnlyImages) {
+        const rooms = Array.isArray(db && db.rooms) ? db.rooms.slice() : [];
+        const srcMsgs = (db && db.messages && typeof db.messages === 'object') ? db.messages : {};
+        const outMsgs = {};
+        const imageEntries = [];
+
+        Object.keys(srcMsgs).forEach(rId => {
+          const arr = Array.isArray(srcMsgs[rId]) ? srcMsgs[rId] : [];
+          const trimmed = (maxMsgsPerRoom > 0 && arr.length > maxMsgsPerRoom)
+            ? arr.filter((m, idx) => (m && m._pendingSync) || idx >= arr.length - maxMsgsPerRoom)
+            : arr;
+          outMsgs[rId] = trimmed.map(m => {
+            if (!m || typeof m !== 'object') return m;
+            const copy = { ...m };
+            if (copy.image_base64) {
+              if (keepPendingOnlyImages && !copy._pendingSync) {
+                delete copy.image_base64;
+                copy.has_image = true;
+              } else if (!copy._pendingSync) {
+                imageEntries.push({ msg: copy, createdAt: String(copy.created_at || '') });
+              }
+            }
+            return copy;
+          });
+        });
+
+        if (!keepPendingOnlyImages && maxCachedImages >= 0 && imageEntries.length > maxCachedImages) {
+          imageEntries.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          const removeCount = imageEntries.length - maxCachedImages;
+          for (let i = 0; i < removeCount; i++) {
+            delete imageEntries[i].msg.image_base64;
+            imageEntries[i].msg.has_image = true;
+          }
+        }
+        return { rooms, messages: outMsgs };
+      }
+
       function saveLocalDB(db) {
-        localStorage.setItem(DB_KEY, JSON.stringify(db));
+        if (!db || typeof db !== 'object') return;
+        memoryDbFallback = db;
+        try {
+          localStorage.setItem(DB_KEY, JSON.stringify(db));
+          return;
+        } catch (e) {}
+
+        // Quota recovery: progressively prune old cached images/messages in localStorage without mutating memoryDbFallback
+        const compactPlans = [
+          [12, 120, false],
+          [4, 60, false],
+          [0, 40, true],
+          [0, 15, true]
+        ];
+        for (let i = 0; i < compactPlans.length; i++) {
+          const [maxImgs, maxMsgs, pendingOnly] = compactPlans[i];
+          try {
+            const compacted = cloneCompactDbForStorage(db, maxImgs, maxMsgs, pendingOnly);
+            localStorage.setItem(DB_KEY, JSON.stringify(compacted));
+            return;
+          } catch (err) {}
+        }
       }
 
       const SESSION_USER_KEY = 'wetalks_session_user';
@@ -3877,6 +3950,8 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
       let pendingChatImageBase64 = '';
       let pendingReplyTo = null;
+      let isCompressingChatImage = false;
+      let activeImageCompressPromise = null;
 
       function clearPendingReply() {
         pendingReplyTo = null;
@@ -3903,64 +3978,139 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       function clearPendingChatImage() {
         pendingChatImageBase64 = '';
         if (DOM.msgImageFile) DOM.msgImageFile.value = '';
-        if (DOM.msgImagePreviewThumb) DOM.msgImagePreviewThumb.src = '';
+        if (DOM.msgImagePreviewThumb) {
+          DOM.msgImagePreviewThumb.src = '';
+          DOM.msgImagePreviewThumb.style.display = 'block';
+        }
+        if (DOM.msgImagePreviewName) DOM.msgImagePreviewName.style.color = '';
         if (DOM.msgImagePreviewBar) DOM.msgImagePreviewBar.classList.remove('active');
       }
 
       function setPendingChatImage(dataUrl, fileName) {
         pendingChatImageBase64 = dataUrl || '';
-        if (DOM.msgImagePreviewThumb) DOM.msgImagePreviewThumb.src = pendingChatImageBase64;
-        if (DOM.msgImagePreviewName) DOM.msgImagePreviewName.textContent = fileName || '画像を選択中';
+        if (DOM.msgImagePreviewThumb) {
+          DOM.msgImagePreviewThumb.src = pendingChatImageBase64;
+          DOM.msgImagePreviewThumb.style.display = pendingChatImageBase64 ? 'block' : 'none';
+        }
+        if (DOM.msgImagePreviewName) {
+          DOM.msgImagePreviewName.style.color = '';
+          DOM.msgImagePreviewName.textContent = fileName || '画像を選択中';
+        }
         if (DOM.msgImagePreviewBar) {
           if (pendingChatImageBase64) DOM.msgImagePreviewBar.classList.add('active');
           else DOM.msgImagePreviewBar.classList.remove('active');
         }
       }
 
+      function showPendingImageStatus(message, isError = false) {
+        if (DOM.msgImagePreviewThumb) {
+          DOM.msgImagePreviewThumb.src = '';
+          DOM.msgImagePreviewThumb.style.display = 'none';
+        }
+        if (DOM.msgImagePreviewName) {
+          DOM.msgImagePreviewName.textContent = message || '';
+          DOM.msgImagePreviewName.style.color = isError ? '#dc2626' : '#334155';
+        }
+        if (DOM.msgImagePreviewBar) {
+          DOM.msgImagePreviewBar.classList.add('active');
+        }
+      }
+
+      function isLikelyImageFile(file) {
+        if (!file) return false;
+        if (file.type && file.type.startsWith('image/')) return true;
+        return /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|jfif)$/i.test(String(file.name || ''));
+      }
+
+      function compressBitmapOnCanvas(source, origWidth, origHeight, preferPng) {
+        const MAX_SAFE_DATAURL_LEN = 650 * 1024;
+        const dimSteps = [1024, 800, 640];
+        let bestUrl = '';
+
+        for (let d = 0; d < dimSteps.length; d++) {
+          const maxDim = dimSteps[d];
+          let w = origWidth || maxDim;
+          let h = origHeight || maxDim;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.max(1, Math.round((h * maxDim) / w));
+              w = maxDim;
+            } else {
+              w = Math.max(1, Math.round((w * maxDim) / h));
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return '';
+          ctx.drawImage(source, 0, 0, w, h);
+
+          if (d === 0 && preferPng) {
+            const pngUrl = canvas.toDataURL('image/png');
+            if (pngUrl && pngUrl.length <= 420 * 1024) return pngUrl;
+          }
+
+          const qualities = [0.82, 0.70, 0.58];
+          for (let q = 0; q < qualities.length; q++) {
+            const jpegUrl = canvas.toDataURL('image/jpeg', qualities[q]);
+            if (jpegUrl) {
+              bestUrl = jpegUrl;
+              if (jpegUrl.length <= MAX_SAFE_DATAURL_LEN) return jpegUrl;
+            }
+          }
+        }
+        return bestUrl;
+      }
+
       function compressChatImage(file) {
         return new Promise((resolve, reject) => {
-          if (!file || !file.type || !file.type.startsWith('image/')) {
+          if (!isLikelyImageFile(file)) {
             reject(new Error('画像ファイルを選択してください。'));
             return;
           }
           const reader = new FileReader();
           reader.onerror = () => reject(new Error('画像の読み込みに失敗しました。'));
-          reader.onload = (ev) => {
-            const rawDataUrl = ev.target.result;
-            if (file.type === 'image/gif' && file.size <= 1500 * 1024) {
+          reader.onload = async (ev) => {
+            const rawDataUrl = String((ev && ev.target && ev.target.result) || '');
+            if (!rawDataUrl) {
+              reject(new Error('画像データを取得できませんでした。'));
+              return;
+            }
+            if (file.type === 'image/gif' && file.size <= 450 * 1024) {
               resolve(rawDataUrl);
               return;
             }
+            const preferPng = file.type === 'image/png' || /\.png$/i.test(String(file.name || ''));
             const img = new Image();
-            img.onerror = () => reject(new Error('画像を読み込めませんでした。'));
-            img.onload = () => {
-              const maxDim = 1024;
-              let w = img.width;
-              let h = img.height;
-              if (w > maxDim || h > maxDim) {
-                if (w >= h) {
-                  h = Math.round((h * maxDim) / w);
-                  w = maxDim;
-                } else {
-                  w = Math.round((w * maxDim) / h);
-                  h = maxDim;
-                }
+            img.onerror = async () => {
+              if (typeof createImageBitmap === 'function') {
+                try {
+                  const bmp = await createImageBitmap(file);
+                  const out = compressBitmapOnCanvas(bmp, bmp.width, bmp.height, preferPng);
+                  try { if (typeof bmp.close === 'function') bmp.close(); } catch (e) {}
+                  if (out) {
+                    resolve(out);
+                    return;
+                  }
+                } catch (e) {}
               }
-              const canvas = document.createElement('canvas');
-              canvas.width = w;
-              canvas.height = h;
-              const ctx = canvas.getContext('2d');
-              if (!ctx) {
+              if (/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,/i.test(rawDataUrl) && rawDataUrl.length <= 900 * 1024) {
                 resolve(rawDataUrl);
                 return;
               }
-              ctx.drawImage(img, 0, 0, w, h);
-              const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-              let outUrl = canvas.toDataURL(outputType, 0.82);
-              if (outUrl.length > 1800 * 1024) {
-                outUrl = canvas.toDataURL('image/jpeg', 0.72);
+              reject(new Error('この画像形式は読み込めませんでした。PNG/JPEG/WebPをお試しください。'));
+            };
+            img.onload = () => {
+              const outUrl = compressBitmapOnCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height, preferPng);
+              if (outUrl) {
+                resolve(outUrl);
+              } else if (rawDataUrl.length <= 900 * 1024) {
+                resolve(rawDataUrl);
+              } else {
+                reject(new Error('画像の圧縮に失敗しました。'));
               }
-              resolve(outUrl);
             };
             img.src = rawDataUrl;
           };
@@ -4032,7 +4182,8 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           bubble.appendChild(quoteEl);
         }
 
-        const hasValidImage = typeof msg.image_base64 === 'string' && msg.image_base64.startsWith('data:image/');
+        const normalizedImgSrc = typeof msg.image_base64 === 'string' ? msg.image_base64.trim() : '';
+        const hasValidImage = /^data:image\//i.test(normalizedImgSrc);
         if (hasValidImage) {
           bubble.classList.add('has-image');
           const imgEl = document.createElement('img');
@@ -4164,20 +4315,23 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       }
 
       async function postMessageToServer(remotePayload) {
+        const reqOpts = remotePayload && remotePayload.image_base64 ? { timeoutMs: 35000 } : {};
         const sendOnce = async (payload) => {
-          let r = await callServerAPIWithStatus('/api/wetalks/messages', 'POST', payload);
+          let r = await callServerAPIWithStatus('/api/wetalks/messages', 'POST', payload, reqOpts);
           // Fallback for older deployed Cloudflare Worker using POST /api/wetalks/messages/:roomId
           if (r.status === 404 && payload && payload.room_id) {
             r = await callServerAPIWithStatus(
               '/api/wetalks/messages/' + encodeURIComponent(payload.room_id),
               'POST',
-              payload
+              payload,
+              reqOpts
             );
             if (r.status === 400 && !payload.text && payload.image_base64) {
               r = await callServerAPIWithStatus(
                 '/api/wetalks/messages/' + encodeURIComponent(payload.room_id),
                 'POST',
-                { ...payload, text: '📷 画像' }
+                { ...payload, text: '📷 画像' },
+                reqOpts
               );
             }
           }
@@ -4315,7 +4469,10 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         }
       }
 
-      function sendMessage() {
+      async function sendMessage() {
+        if (isCompressingChatImage && activeImageCompressPromise) {
+          try { await activeImageCompressPromise; } catch (e) {}
+        }
         const text = DOM.msgInput.value.trim();
         const imageBase64 = pendingChatImageBase64;
         if ((!text && !imageBase64) || !activeRoomId) return;
@@ -5636,21 +5793,35 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
       DOM.btnSend.addEventListener('click', sendMessage);
       DOM.msgInput.addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(); });
+      async function handleChatImageFileSelected(file, displayName) {
+        if (!file) return;
+        isCompressingChatImage = true;
+        showPendingImageStatus('⏳ 画像を準備中...', false);
+        const task = compressChatImage(file);
+        activeImageCompressPromise = task;
+        try {
+          const compressed = await task;
+          setPendingChatImage(compressed, displayName || file.name || '画像を選択中');
+          if (DOM.msgInput) DOM.msgInput.focus();
+        } catch (err) {
+          pendingChatImageBase64 = '';
+          showPendingImageStatus('⚠️ ' + ((err && err.message) || '画像の読み込みに失敗しました。'), true);
+        } finally {
+          isCompressingChatImage = false;
+          if (activeImageCompressPromise === task) activeImageCompressPromise = null;
+          if (DOM.msgImageFile) DOM.msgImageFile.value = '';
+        }
+      }
+
       if (DOM.btnImageAttach && DOM.msgImageFile) {
         DOM.btnImageAttach.addEventListener('click', () => {
+          DOM.msgImageFile.value = '';
           DOM.msgImageFile.click();
         });
         DOM.msgImageFile.addEventListener('change', async (e) => {
           const file = e.target.files && e.target.files[0];
           if (!file) return;
-          try {
-            const compressed = await compressChatImage(file);
-            setPendingChatImage(compressed, file.name);
-            DOM.msgInput.focus();
-          } catch (err) {
-            clearPendingChatImage();
-            if (DOM.msgImagePreviewName) DOM.msgImagePreviewName.textContent = (err && err.message) || '画像の読み込みに失敗しました。';
-          }
+          await handleChatImageFileSelected(file, file.name);
         });
       }
       if (DOM.btnClearMsgImage) {
@@ -5665,10 +5836,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
               const file = items[i].getAsFile();
               if (file) {
                 e.preventDefault();
-                try {
-                  const compressed = await compressChatImage(file);
-                  setPendingChatImage(compressed, file.name || 'クリップボード画像');
-                } catch (err) {}
+                await handleChatImageFileSelected(file, file.name || 'クリップボード画像');
               }
               break;
             }

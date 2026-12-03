@@ -1460,23 +1460,36 @@ export default {
         return jsonResponse([]);
       }
 
-      // 9. POST /api/wetalks/messages
-      if (path === '/api/wetalks/messages' && request.method === 'POST') {
-        const body = await request.json();
+      // 9. POST /api/wetalks/messages (and /:roomId fallback)
+      if ((path === '/api/wetalks/messages' || path.startsWith('/api/wetalks/messages/')) && request.method === 'POST') {
+        let body = {};
+        try {
+          body = await request.json();
+        } catch {
+          return errorResponse('リクエスト形式が不正です。', 400);
+        }
         const authUser = await authenticateUser(request, env, body);
         if (!authUser) return errorResponse('ログインが必要です。', 401);
-        const { id, room_id, text, image_base64, reply_to, created_at } = body;
+        const pathRoomId = path.startsWith('/api/wetalks/messages/')
+          ? decodeURIComponent(path.replace('/api/wetalks/messages/', ''))
+          : '';
+        const { id, room_id: rawRoomId, text, image_base64, reply_to, created_at } = body || {};
+        const room_id = String(rawRoomId || pathRoomId || '').trim();
         const cleanText = String(text || '').trim();
-        const cleanImage = typeof image_base64 === 'string' ? image_base64.trim() : '';
-        if (!room_id || (!cleanText && !cleanImage)) return errorResponse('Missing fields');
+        let cleanImage = typeof image_base64 === 'string' ? image_base64.trim() : '';
         if (cleanImage) {
-          if (!/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i.test(cleanImage)) {
+          cleanImage = cleanImage.replace(
+            /^(data:image\/[a-z0-9.+-]+(?:;[^;,]+)*;base64,)\s*([\s\S]+)$/i,
+            (_, prefix, b64) => prefix + b64.replace(/\s+/g, '')
+          );
+          if (!/^data:image\/(png|jpeg|jpg|gif|webp|bmp|avif|heic|heif)(?:;[^;,]+)*;base64,[A-Za-z0-9+/=]+$/i.test(cleanImage)) {
             return errorResponse('無効な画像形式です。', 400);
           }
           if (cleanImage.length > 5 * 1024 * 1024) {
             return errorResponse('画像サイズが大きすぎます。', 413);
           }
         }
+        if (!room_id || (!cleanText && !cleanImage)) return errorResponse('Missing fields');
 
         let cleanReply = null;
         if (reply_to && typeof reply_to === 'object' && reply_to.id) {
@@ -1519,8 +1532,16 @@ export default {
           if (roomRow && !isUserMemberOfRoom(serializeRoomRow(roomRow), authUser.username)) {
             return errorResponse('このトークルームに送信する権限がありません。', 403);
           }
-          await env.DB.prepare('INSERT OR IGNORE INTO wetalks_messages (id, room_id, sender, text, image_base64, reply_to_json, read_by_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-            .bind(newMsg.id, newMsg.room_id, newMsg.sender, newMsg.text, newMsg.image_base64, cleanReply ? JSON.stringify(cleanReply) : '', '[]', newMsg.created_at).run();
+          try {
+            await env.DB.prepare('INSERT OR IGNORE INTO wetalks_messages (id, room_id, sender, text, image_base64, reply_to_json, read_by_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+              .bind(newMsg.id, newMsg.room_id, newMsg.sender, newMsg.text, newMsg.image_base64, cleanReply ? JSON.stringify(cleanReply) : '', '[]', newMsg.created_at).run();
+          } catch (d1Err) {
+            const errStr = String(d1Err?.message || d1Err || '').toLowerCase();
+            if (errStr.includes('too big') || errStr.includes('sqlite_toobig')) {
+              return errorResponse('画像サイズが大きすぎます。', 413);
+            }
+            throw d1Err;
+          }
           notifySyncWaiters('message', newMsg.room_id);
           return jsonResponse({ success: true, message: newMsg });
         }
