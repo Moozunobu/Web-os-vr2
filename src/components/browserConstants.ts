@@ -2671,10 +2671,24 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         });
       }
 
+      function getAdminCfCandidates() {
+        const list = [];
+        const inputVal = (DOM.inputCfUrl && DOM.inputCfUrl.value) ? DOM.inputCfUrl.value : '';
+        parseCloudflareUrlList(inputVal).forEach(u => {
+          if (u && !list.includes(u)) list.push(u);
+        });
+        getCloudflareUrls().forEach(u => {
+          if (u && !list.includes(u)) list.push(u);
+        });
+        const defClean = normalizeSingleCloudflareUrl(DEFAULT_CF_URL);
+        if (defClean && !list.includes(defClean)) list.push(defClean);
+        return list;
+      }
+
       function buildAdminTargetUrl(endpoint, forceCf) {
         if (forceCf) {
-          let cfUrl = ((DOM.inputCfUrl && DOM.inputCfUrl.value) || getCloudflareUrl()).trim();
-          if (cfUrl.endsWith('/')) cfUrl = cfUrl.slice(0, -1);
+          const candidates = getAdminCfCandidates();
+          const cfUrl = candidates[0] || normalizeSingleCloudflareUrl(DEFAULT_CF_URL) || DEFAULT_CF_URL;
           return cfUrl + endpoint;
         }
         return buildApiUrl(endpoint);
@@ -2711,17 +2725,62 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         });
       }
 
+      async function fetchAdminJsonUrl(fullUrl, method = 'GET') {
+        const headers = {};
+        if (verifiedAdminPasscode) {
+          headers['x-admin-passcode'] = verifiedAdminPasscode;
+        }
+        if (method !== 'GET' && method !== 'HEAD') {
+          headers['Content-Type'] = 'application/json';
+        }
+        const opts = { method: method, headers: headers };
+        const res = await fetch(fullUrl, opts);
+        const contentType = (res.headers && res.headers.get('content-type')) || '';
+        const rawText = await res.text().catch(() => '');
+        let data = null;
+        if (rawText) {
+          try { data = JSON.parse(rawText); } catch (e) {}
+        }
+        const isHtml = Boolean(
+          res.ok &&
+          (!data || typeof data !== 'object') &&
+          (contentType.toLowerCase().includes('text/html') || /^\\s*</.test(rawText))
+        );
+        return { ok: res.ok && !isHtml, status: res.status, data: data, isHtml: isHtml, targetUrl: fullUrl };
+      }
+
       async function callAdminApi(endpoint, method = 'GET', forceCf = false) {
         const sep = endpoint.includes('?') ? '&' : '?';
-        const fullUrl = buildAdminTargetUrl(endpoint + sep + 'passcode=' + encodeURIComponent(verifiedAdminPasscode || ''), forceCf);
-        const opts = { method: method };
-        if (method !== 'GET' && method !== 'HEAD') {
-          opts.headers = { 'Content-Type': 'application/json' };
+        const epWithPass = endpoint + sep + 'passcode=' + encodeURIComponent(verifiedAdminPasscode || '');
+        const useCf = forceCf || getBackendType() === 'cloudflare';
+        const urlsToTry = [];
+
+        if (useCf) {
+          getAdminCfCandidates().forEach(base => urlsToTry.push(base + epWithPass));
+        } else {
+          urlsToTry.push(buildApiUrl(epWithPass));
+          // If internal origin turns out to be a static SPA returning HTTP 200 HTML, fall back to configured Worker URLs
+          getAdminCfCandidates().forEach(base => urlsToTry.push(base + epWithPass));
         }
-        const res = await fetch(fullUrl, opts);
-        let data = null;
-        try { data = await res.json(); } catch(e) {}
-        return { ok: res.ok, status: res.status, data: data };
+
+        let lastResult = { ok: false, status: 0, data: null, isHtml: false, targetUrl: urlsToTry[0] || epWithPass };
+        for (let i = 0; i < urlsToTry.length; i++) {
+          const targetUrl = urlsToTry[i];
+          try {
+            const result = await fetchAdminJsonUrl(targetUrl, method);
+            lastResult = result;
+            if (result.ok && result.data && typeof result.data === 'object') {
+              return result;
+            }
+            // Auth/client error from an actual JSON API endpoint should stop immediately (except 404 / HTML fallback / rate limit / 5xx)
+            if (result.data && typeof result.data === 'object' && result.status >= 400 && result.status < 500 && result.status !== 404 && result.status !== 429) {
+              return result;
+            }
+          } catch (e) {
+            lastResult = { ok: false, status: 0, data: null, isHtml: false, targetUrl: targetUrl, errorMessage: (e && e.message) || 'Network error' };
+          }
+        }
+        return lastResult;
       }
 
       async function loadAdminOverview(mode) {
@@ -2749,56 +2808,62 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           let isLegacyWorker = false;
 
           // Fallback for older deployed Cloudflare Worker without /api/wetalks/admin/overview
-          if (res.status === 404) {
-            isLegacyWorker = true;
+          if (res.status === 404 || (res.isHtml && !res.data)) {
             const [healthRes, usersRes, roomsRes] = await Promise.all([
               fetch(buildAdminTargetUrl('/api/wetalks/health', forceCf)).then(r => r.ok ? r.json() : null).catch(() => null),
-              fetch(buildAdminTargetUrl('/api/wetalks/users', forceCf)).then(r => r.ok ? r.json() : []).catch(() => []),
-              fetch(buildAdminTargetUrl('/api/wetalks/rooms', forceCf)).then(r => r.ok ? r.json() : []).catch(() => [])
+              fetch(buildAdminTargetUrl('/api/wetalks/users', forceCf)).then(r => r.ok ? r.json() : null).catch(() => null),
+              fetch(buildAdminTargetUrl('/api/wetalks/rooms', forceCf)).then(r => r.ok ? r.json() : null).catch(() => null)
             ]);
-            const legacyUsers = Array.isArray(usersRes) ? usersRes : (usersRes && Array.isArray(usersRes.users) ? usersRes.users : []);
-            const legacyRoomsRaw = Array.isArray(roomsRes) ? roomsRes : (roomsRes && Array.isArray(roomsRes.rooms) ? roomsRes.rooms : []);
-            const deletedRoomIds = getDeletedRoomIds();
-            const legacyRooms = legacyRoomsRaw.filter(r => r && r.id && !deletedRoomIds.includes(r.id));
-            let allLegacyMsgs = [];
-            const roomCounts = {};
-            for (const rm of legacyRooms.slice(0, 15)) {
-              try {
-                const rms = await fetch(buildAdminTargetUrl('/api/wetalks/messages/' + encodeURIComponent(rm.id), forceCf)).then(r => r.ok ? r.json() : []).catch(() => []);
-                if (Array.isArray(rms)) {
-                  roomCounts[rm.id] = rms.length;
-                  rms.forEach(m => allLegacyMsgs.push({ ...m, room_name: rm.name }));
-                }
-              } catch(e) {}
-            }
-            allLegacyMsgs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-            res = {
-              ok: true,
-              status: 200,
-              data: {
-                success: true,
-                backend: (healthRes && healthRes.hasD1) ? 'Cloudflare D1 (旧Worker)' : 'Cloudflare KV/旧Worker',
-                storage_verified: !!(healthRes && (healthRes.hasD1 || healthRes.hasKV)),
-                image_retention_days: 10,
-                counts: {
-                  users: legacyUsers.length,
-                  rooms: legacyRooms.length,
-                  messages: allLegacyMsgs.length,
-                  images: allLegacyMsgs.filter(m => !!m.image_base64).length
-                },
-                users: legacyUsers.map(u => ({
-                  username: u.username,
-                  has_password: !!(u.password_numeric || u.password || u.password_hash),
-                  password_storage: (u.password_numeric || u.password) ? '旧Worker保存 (平文)' : '確認不可',
-                  avatar_base64: u.avatar_base64 || ''
-                })),
-                rooms: legacyRooms.map(r => ({ ...r, message_count: roomCounts[r.id] || 0 })),
-                recent_messages: allLegacyMsgs.slice(0, 50).map(m => ({
-                  ...m,
-                  has_image: !!m.image_base64
-                }))
+            if (healthRes || usersRes || roomsRes) {
+              isLegacyWorker = true;
+              const legacyUsers = Array.isArray(usersRes) ? usersRes : (usersRes && Array.isArray(usersRes.users) ? usersRes.users : []);
+              const legacyRoomsRaw = Array.isArray(roomsRes) ? roomsRes : (roomsRes && Array.isArray(roomsRes.rooms) ? roomsRes.rooms : []);
+              const deletedRoomIds = getDeletedRoomIds();
+              const legacyRooms = legacyRoomsRaw.filter(r => r && r.id && !deletedRoomIds.includes(r.id));
+              let allLegacyMsgs = [];
+              const roomCounts = {};
+              for (const rm of legacyRooms.slice(0, 15)) {
+                try {
+                  const rms = await fetch(buildAdminTargetUrl('/api/wetalks/messages/' + encodeURIComponent(rm.id), forceCf)).then(r => r.ok ? r.json() : []).catch(() => []);
+                  if (Array.isArray(rms)) {
+                    roomCounts[rm.id] = rms.length;
+                    rms.forEach(m => allLegacyMsgs.push({ ...m, room_name: rm.name }));
+                  }
+                } catch(e) {}
               }
-            };
+              allLegacyMsgs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+              res = {
+                ok: true,
+                status: 200,
+                data: {
+                  success: true,
+                  backend: (healthRes && healthRes.hasD1) ? 'Cloudflare D1 (旧Worker)' : 'Cloudflare KV/旧Worker',
+                  storage_verified: !!(healthRes && (healthRes.hasD1 || healthRes.hasKV)),
+                  image_retention_days: 10,
+                  counts: {
+                    users: legacyUsers.length,
+                    rooms: legacyRooms.length,
+                    messages: allLegacyMsgs.length,
+                    images: allLegacyMsgs.filter(m => !!m.image_base64).length
+                  },
+                  users: legacyUsers.map(u => ({
+                    username: u.username,
+                    has_password: !!(u.password_numeric || u.password || u.password_hash),
+                    password_storage: (u.password_numeric || u.password) ? '旧Worker保存 (平文)' : '確認不可',
+                    avatar_base64: u.avatar_base64 || ''
+                  })),
+                  rooms: legacyRooms.map(r => ({ ...r, message_count: roomCounts[r.id] || 0 })),
+                  recent_messages: allLegacyMsgs.slice(0, 50).map(m => ({
+                    ...m,
+                    has_image: !!m.image_base64
+                  }))
+                }
+              };
+            }
+          }
+
+          if (res.ok && res.data && typeof res.data === 'object' && res.data.success === undefined && !res.data.error && (res.data.counts || Array.isArray(res.data.users) || Array.isArray(res.data.rooms))) {
+            res.data.success = true;
           }
 
           if (!res.ok || !res.data || !res.data.success) {
@@ -2806,7 +2871,11 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
               DOM.adminStorageStatus.style.background = '#fef2f2';
               DOM.adminStorageStatus.style.borderColor = '#fca5a5';
               DOM.adminStorageStatus.style.color = '#991b1b';
-              DOM.adminStorageStatus.textContent = '❌ 取得失敗: ' + ((res.data && res.data.error) || ('HTTP ' + res.status + ' — Worker のデプロイまたは接続先 URL を確認してください。'));
+              const detail = (res.data && res.data.error)
+                || (res.isHtml
+                  ? ('接続先が JSON ではなく HTML を返しました (HTTP ' + res.status + ') — Worker の接続先 URL を確認してください。')
+                  : ('HTTP ' + res.status + ' — Worker のデプロイまたは接続先 URL を確認してください。'));
+              DOM.adminStorageStatus.textContent = '❌ 取得失敗: ' + detail;
             }
             return;
           }
@@ -3065,7 +3134,12 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           if (DOM.btnVideoCall) DOM.btnVideoCall.style.display = 'none';
           if (DOM.btnGroupMembers) DOM.btnGroupMembers.style.display = 'none';
           DOM.titleText.textContent = '管理者・接続設定';
-          if (DOM.inputCfUrl) DOM.inputCfUrl.value = localStorage.getItem('wetalks_cloudflare_url') || getCloudflareUrl();
+          if (DOM.inputCfUrl) {
+            const rawSavedCf = localStorage.getItem('wetalks_cloudflare_url');
+            DOM.inputCfUrl.value = (rawSavedCf && rawSavedCf !== 'null' && rawSavedCf !== 'undefined' && rawSavedCf.trim())
+              ? rawSavedCf.trim()
+              : getCloudflareUrl();
+          }
           if (DOM.inputSupabaseUrl) DOM.inputSupabaseUrl.value = localStorage.getItem('wetalks_supabase_url') || '';
           if (DOM.inputSupabaseKey) DOM.inputSupabaseKey.value = localStorage.getItem('wetalks_supabase_key') || '';
           if (DOM.cfTestResult) DOM.cfTestResult.style.display = 'none';
@@ -5993,9 +6067,12 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         localStorage.setItem('wetalks_backend_type', backend);
 
         // Save Cloudflare URL
-        const newCfUrl = (DOM.inputCfUrl.value || '').trim();
-        if (newCfUrl) {
-          localStorage.setItem('wetalks_cloudflare_url', newCfUrl);
+        const rawNewCfUrl = (DOM.inputCfUrl.value || '').trim();
+        const validNewCfList = (rawNewCfUrl && rawNewCfUrl !== 'null' && rawNewCfUrl !== 'undefined')
+          ? parseCloudflareUrlList(rawNewCfUrl)
+          : [];
+        if (validNewCfList.length > 0) {
+          localStorage.setItem('wetalks_cloudflare_url', validNewCfList.join(', '));
         } else {
           localStorage.removeItem('wetalks_cloudflare_url');
         }
