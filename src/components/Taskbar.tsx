@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { AppIcon } from './AppIcon';
 import { resolveCustomAppIconId } from './CustomAppIcons';
 import { AppID, OSTheme, WindowInstance } from '../types';
-import { Wifi, Volume2, Search, Battery, Bell, ChevronDown } from 'lucide-react';
+import { Wifi, Volume2, Search, Battery, Bell, ChevronDown, ScanFace } from 'lucide-react';
 
 interface TaskbarProps {
   openWindows: WindowInstance[];
@@ -30,6 +30,8 @@ interface TaskbarProps {
   desktopCount?: number;
   activeDesktopIndex?: number;
   osTheme?: OSTheme;
+  isTrackingActive?: boolean;
+  onToggleTracking?: () => void;
 }
 
 export const getTaskbarBgStyle = (
@@ -105,6 +107,8 @@ export const Taskbar: React.FC<TaskbarProps> = ({
   desktopCount = 1,
   activeDesktopIndex = 0,
   osTheme = 'ubuntu',
+  isTrackingActive = false,
+  onToggleTracking,
 }) => {
   const [time, setTime] = useState<Date>(new Date());
   const [contextMenu, setContextMenu] = useState<{ appId: AppID; x: number; y: number } | null>(null);
@@ -465,8 +469,27 @@ export const Taskbar: React.FC<TaskbarProps> = ({
             )}
           </button>
 
-          {/* Right: Ubuntu GNOME Unified System Status Pill */}
-          <div className="flex items-center gap-1 shrink-0 z-10">
+          {/* Right: Tracking Button + Ubuntu GNOME Unified System Status Pill */}
+          <div className="flex items-center gap-1.5 shrink-0 z-10">
+            {onToggleTracking && (
+              <button
+                type="button"
+                onClick={onToggleTracking}
+                className={`flex items-center gap-1.5 px-2.5 h-6 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                  isTrackingActive
+                    ? 'bg-[#E95420] text-white shadow-sm ring-1 ring-white/25'
+                    : isDarkTheme
+                      ? 'bg-white/10 hover:bg-white/18 text-zinc-100'
+                      : 'bg-black/6 hover:bg-black/12 text-zinc-800'
+                }`}
+                id="taskbar-btn-face-tracking"
+                title={isJa ? 'フェイストラッキングでマウス操作' : 'Control Mouse with Face Tracking'}
+              >
+                <ScanFace className="w-3.5 h-3.5 shrink-0" />
+                <span>Tracking</span>
+                {isTrackingActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleQuickSettings || onToggleActionCenter}

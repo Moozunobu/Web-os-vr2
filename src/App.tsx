@@ -15,7 +15,8 @@ import { TaskViewModal } from './components/TaskViewModal';
 import { findAvailableGridSpot, resolveOverlappingItems } from './utils/grid';
 import { clampMenuPosition, useTouchLongPress } from './utils/longPress';
 import { buildApiUrl, resolveWeTalksApiBaseUrl, resolveWsBaseUrl, rotateWorkerUrlOnRateLimit } from './config/backend';
-import { FilePlus, FolderPlus, Grid, Settings as SettingsIcon, CloudSun, Clock as ClockIcon, StickyNote as StickyNoteIcon, Wifi, Volume2, VolumeX, Sun, Moon, Power, RotateCw, Lock, BellOff } from 'lucide-react';
+import { FilePlus, FolderPlus, Grid, Settings as SettingsIcon, CloudSun, Clock as ClockIcon, StickyNote as StickyNoteIcon, Wifi, Volume2, VolumeX, Sun, Moon, Power, RotateCw, Lock, BellOff, ScanFace } from 'lucide-react';
+import { FaceTrackerController } from './components/FaceTrackerController';
 
 // App Components
 import { BrowserApp } from './components/apps/BrowserApp';
@@ -788,6 +789,7 @@ export default function App() {
   const [activeFolder, setActiveFolder] = useState<DesktopItem | null>(null);
   const [fileManagerFolderTarget, setFileManagerFolderTarget] = useState<string | null>(null);
   const [desktopContextMenu, setDesktopContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [isFaceTrackingActive, setIsFaceTrackingActive] = useState(false);
   const desktopMenuRef = useRef<HTMLDivElement>(null);
 
   const desktopLongPress = useTouchLongPress<HTMLDivElement>({
@@ -3046,6 +3048,7 @@ export default function App() {
             settings={settings}
             onUpdateSettings={handleUpdateSettings}
             language={settings.language}
+            isTaskbarHidden={isTaskbarHidden}
           />
 
           <div
@@ -3516,7 +3519,30 @@ export default function App() {
         desktopCount={desktops.length}
         activeDesktopIndex={activeDesktopIdx}
         osTheme={settings.osTheme || 'ubuntu'}
+        isTrackingActive={isFaceTrackingActive}
+        onToggleTracking={() => setIsFaceTrackingActive((prev) => !prev)}
       />
+
+      {/* Top-Right Floating Tracking Button when Ubuntu Top Bar is hidden or in non-Ubuntu themes */}
+      {(!isUbuntuShell || isTaskbarHidden) && (
+        <button
+          type="button"
+          onClick={() => setIsFaceTrackingActive((prev) => !prev)}
+          className={`fixed top-2.5 right-3 z-[80] flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border backdrop-blur-xl shadow-lg transition-all cursor-pointer select-none ${
+            isFaceTrackingActive
+              ? 'bg-[#E95420] border-white/25 text-white'
+              : settings.isDarkTheme
+                ? 'bg-zinc-900/80 hover:bg-zinc-800/90 border-white/15 text-zinc-100'
+                : 'bg-white/85 hover:bg-white border-black/10 text-zinc-800'
+          }`}
+          id="floating-btn-face-tracking"
+          title={settings.language === 'ja' ? 'フェイストラッキングでマウス操作' : 'Control Mouse with Face Tracking'}
+        >
+          <ScanFace className="w-3.5 h-3.5 shrink-0" />
+          <span>Tracking</span>
+          {isFaceTrackingActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />}
+        </button>
+      )}
 
       {/* Workspaces / Task View Modal Overlay */}
       <TaskViewModal
@@ -4171,6 +4197,15 @@ export default function App() {
       onClose={() => setIsBossOverlayOpen(false)}
       fullscreenImage={settings.fullscreenImage}
       language={settings.language}
+    />
+
+    {/* Face Tracking Mouse Control Overlay */}
+    <FaceTrackerController
+      isActive={isFaceTrackingActive}
+      onClose={() => setIsFaceTrackingActive(false)}
+      language={settings.language}
+      isDarkTheme={settings.isDarkTheme}
+      isUbuntuShell={isUbuntuShell}
     />
 
     {/* Global Display Calibration & Night Light Overlay */}
