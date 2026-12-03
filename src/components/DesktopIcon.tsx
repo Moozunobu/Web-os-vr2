@@ -51,6 +51,10 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
 
   const iconRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const isDraggingRef = useRef(false);
+  const clickCountRef = useRef(0);
+  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastOpenedAtRef = useRef(0);
   const dragStartRef = useRef({ x: 0, y: 0, iconX: 0, iconY: 0 });
   const hasMovedRef = useRef(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -74,12 +78,18 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
       if (longPressTimerRef.current) {
         clearTimeout(longPressTimerRef.current);
       }
+      if (clickTimerRef.current) {
+        clearTimeout(clickTimerRef.current);
+      }
     };
   }, []);
 
-  // Handle double clicking / opening
+  // Handle double clicking / opening (debounced so pointerup + dblclick never double-fire)
   const handleOpenAction = () => {
     if (isEditing) return;
+    const now = Date.now();
+    if (now - lastOpenedAtRef.current < 260) return;
+    lastOpenedAtRef.current = now;
     onOpen();
   };
 
@@ -99,7 +109,8 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
     }
     longPressTriggeredRef.current = false;
 
-    // Set dragging context
+    // Set dragging context synchronously in ref as well as visual state
+    isDraggingRef.current = true;
     setIsDragging(true);
     hasMovedRef.current = false;
     dragStartRef.current = {
@@ -123,6 +134,7 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
         longPressTimerRef.current = null;
         longPressTriggeredRef.current = true;
         suppressClickUntilRef.current = Date.now() + 900;
+        isDraggingRef.current = false;
         setIsDragging(false);
         setMenuPos(clampMenuPosition(startX, startY, 190, 260));
         setShowMenu(true);
@@ -139,7 +151,7 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
 
   // Pointer Move
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDragging || longPressTriggeredRef.current) return;
+    if (!isDraggingRef.current || longPressTriggeredRef.current) return;
 
     const deltaX = e.clientX - dragStartRef.current.x;
     const deltaY = e.clientY - dragStartRef.current.y;
@@ -178,25 +190,36 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
     }
 
     if (longPressTriggeredRef.current) {
+      isDraggingRef.current = false;
       setIsDragging(false);
       longPressTriggeredRef.current = false;
       suppressClickUntilRef.current = Date.now() + 450;
       return;
     }
 
-    if (!isDragging) return;
+    if (!isDraggingRef.current) return;
+    isDraggingRef.current = false;
     setIsDragging(false);
 
     // If it was just a quick tap/click without moving
     if (!hasMovedRef.current) {
-      setClickCount((prev) => prev + 1);
-      const timer = setTimeout(() => {
-        setClickCount(0);
-      }, 300);
+      if (clickTimerRef.current) {
+        clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      clickCountRef.current += 1;
+      setClickCount(clickCountRef.current);
 
-      if (clickCount >= 1) {
-        clearTimeout(timer);
+      if (clickCountRef.current >= 2) {
+        clickCountRef.current = 0;
+        setClickCount(0);
         handleOpenAction();
+      } else {
+        clickTimerRef.current = setTimeout(() => {
+          clickCountRef.current = 0;
+          setClickCount(0);
+          clickTimerRef.current = null;
+        }, 350);
       }
     } else {
       // Trigger update to parent state on drag end
@@ -221,6 +244,7 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
       // Ignore
     }
     longPressTriggeredRef.current = false;
+    isDraggingRef.current = false;
     setIsDragging(false);
   };
 
@@ -263,6 +287,10 @@ export const DesktopIcon: React.FC<DesktopIconProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          handleOpenAction();
+        }}
         onContextMenu={handleContextMenu}
         style={{
           position: 'absolute',

@@ -33,14 +33,15 @@ const FACE_LANDMARKER_MODEL_URL =
 const DWELL_RADIUS_PX = 26;
 const DWELL_DURATION_MS = 1050;
 const DWELL_COOLDOWN_MS = 1150;
-const APP_ICON_DWELL_MS = 380;
-const APP_ICON_COOLDOWN_MS = 650;
+const APP_ICON_DWELL_MS = 280;
+const APP_ICON_COOLDOWN_MS = 550;
 const MOUTH_OPEN_THRESHOLD = 0.38;
 const MOUTH_CLICK_COOLDOWN_MS = 750;
 
 const APP_ICON_SELECTOR = [
   '[id^="desktop-shortcut-"]',
   '[data-fm-item="true"]',
+  '[data-folder-app-item="true"]',
   'aside#desktop-taskbar button',
   '#ubuntu-btn-show-apps',
   '[id^="taskbar-icon-"]',
@@ -200,6 +201,8 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
     y: typeof window !== 'undefined' ? window.innerHeight / 2 : 350,
   });
   const lastRawFaceRef = useRef<{ x: number; y: number } | null>(null);
+  const lastFaceSeenAtRef = useRef(0);
+  const lastJawOpenScoreRef = useRef(0);
   const lastScrollContainerRef = useRef<HTMLElement | null>(null);
 
   // Dwell & mouth click state refs
@@ -344,16 +347,30 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
         el.dispatchEvent(new MouseEvt('click', { ...common, buttons: 0 }));
       };
 
+      const rawTarget = target;
+      const appOrBtnTarget =
+        (rawTarget.closest(
+          `${APP_ICON_SELECTOR}, button, a, [role="button"], [role="menuitem"], [role="tab"]`
+        ) as HTMLElement | null) ||
+        (rawTarget instanceof HTMLElement ? rawTarget : rawTarget.parentElement) ||
+        rawTarget;
+
       const requiresDoubleClick = Boolean(
-        target.closest('[id^="desktop-shortcut-"], [data-fm-item="true"]')
+        appOrBtnTarget.closest('[id^="desktop-shortcut-"], [data-fm-item="true"]')
       );
       const effectiveMode: 'single' | 'double' = requiresDoubleClick ? 'double' : mode;
 
-      fireTap(target, win, localX, localY);
+      fireTap(appOrBtnTarget, win, localX, localY);
       if (effectiveMode === 'double') {
         window.setTimeout(() => {
           const second = resolveDeepTarget(x, y);
-          const secondTarget = second.target || target;
+          const secondRaw = second.target || appOrBtnTarget;
+          const secondTarget =
+            (secondRaw.closest(
+              `${APP_ICON_SELECTOR}, button, a, [role="button"]`
+            ) as HTMLElement | null) ||
+            (secondRaw instanceof HTMLElement ? secondRaw : secondRaw.parentElement) ||
+            secondRaw;
           const secondWin = second.target ? second.win : win;
           const sx = second.target ? second.localX : localX;
           const sy = second.target ? second.localY : localY;
@@ -577,6 +594,8 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
       lastMotionAtRef.current = 0;
       settleCountRef.current = 0;
       lastRawFaceRef.current = null;
+      lastFaceSeenAtRef.current = 0;
+      lastJawOpenScoreRef.current = 0;
       lastScrollContainerRef.current = null;
       hoveringActionRef.current = false;
       hoveringAppIconRef.current = null;
@@ -721,10 +740,12 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
         if (video && video.readyState >= 2 && video.videoWidth > 0) {
           const nowMs = performance.now();
           let rawPoint: { x: number; y: number } | null = null;
-          let jawOpenScore = 0;
+          let jawOpenScore = lastJawOpenScoreRef.current;
+          let hasNewVideoFrame = false;
 
           if (video.currentTime !== lastVideoTime) {
             lastVideoTime = video.currentTime;
+            hasNewVideoFrame = true;
             if (activeEngine === 'mediapipe' && landmarkerRef.current) {
               try {
                 const result = landmarkerRef.current.detectForVideo(video, nowMs);
@@ -749,6 +770,7 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
                     const faceH = Math.max(0.05, Math.hypot(chin.x - faceTop.x, chin.y - faceTop.y));
                     jawOpenScore = (Math.hypot(lowerLip.x - upperLip.x, lowerLip.y - upperLip.y) / faceH) * 2.5;
                   }
+                  lastJawOpenScoreRef.current = jawOpenScore;
                 }
               } catch {
                 rawPoint = detectFaceFallback(video);
@@ -756,37 +778,52 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
             } else if (activeEngine !== 'mediapipe') {
               rawPoint = detectFaceFallback(video);
             }
+
+            if (rawPoint) {
+              lastRawFaceRef.current = rawPoint;
+              lastFaceSeenAtRef.current = nowMs;
+              setFaceDetected(true);
+              setFaceDot({ x: rawPoint.x * 100, y: rawPoint.y * 100 });
+
+              // Adaptive speed-responsive low-pass filter on face coordinates (crushes camera jitter)
+              if (!filteredFaceRef.current) {
+                filteredFaceRef.current = { ...rawPoint };
+              }
+              const prevFiltered = filteredFaceRef.current;
+              const rawDelta = Math.hypot(rawPoint.x - prevFiltered.x, rawPoint.y - prevFiltered.y);
+              const faceAlpha =
+                rawDelta < 0.003
+                  ? 0.05
+                  : Math.min(0.45, 0.05 + (rawDelta - 0.003) * 14);
+              const filtered = {
+                x: prevFiltered.x + (rawPoint.x - prevFiltered.x) * faceAlpha,
+                y: prevFiltered.y + (rawPoint.y - prevFiltered.y) * faceAlpha,
+              };
+              filteredFaceRef.current = filtered;
+
+              if (!calibrationRef.current) {
+                settleCountRef.current += 1;
+                if (settleCountRef.current >= 3) {
+                  calibrationRef.current = { ...filtered };
+                  cursorLockedRef.current = true;
+                  lastMotionAtRef.current = nowMs;
+                }
+              }
+            } else if (nowMs - lastFaceSeenAtRef.current > 450) {
+              setFaceDetected(false);
+              setFaceDot(null);
+            }
           }
 
-          if (rawPoint) {
-            setFaceDetected(true);
-            lastRawFaceRef.current = rawPoint;
-            setFaceDot({ x: rawPoint.x * 100, y: rawPoint.y * 100 });
+          const hasRecentFace =
+            Boolean(filteredFaceRef.current) && nowMs - lastFaceSeenAtRef.current <= 450;
 
-            // Adaptive speed-responsive low-pass filter on face coordinates (crushes camera jitter)
-            if (!filteredFaceRef.current) {
-              filteredFaceRef.current = { ...rawPoint };
-            }
-            const prevFiltered = filteredFaceRef.current;
-            const rawDelta = Math.hypot(rawPoint.x - prevFiltered.x, rawPoint.y - prevFiltered.y);
-            const faceAlpha =
-              rawDelta < 0.003
-                ? 0.05
-                : Math.min(0.45, 0.05 + (rawDelta - 0.003) * 14);
-            const filtered = {
-              x: prevFiltered.x + (rawPoint.x - prevFiltered.x) * faceAlpha,
-              y: prevFiltered.y + (rawPoint.y - prevFiltered.y) * faceAlpha,
-            };
-            filteredFaceRef.current = filtered;
-
-            if (!calibrationRef.current) {
-              settleCountRef.current += 1;
-              if (settleCountRef.current >= 4) {
-                calibrationRef.current = { ...filtered };
-                cursorLockedRef.current = true;
-                lastMotionAtRef.current = nowMs;
-              }
-            }
+          if (hasRecentFace && filteredFaceRef.current) {
+            const filtered = filteredFaceRef.current;
+            const rawDelta =
+              hasNewVideoFrame && rawPoint
+                ? Math.hypot(rawPoint.x - filtered.x, rawPoint.y - filtered.y)
+                : 0;
 
             if (calibrationRef.current && !isPausedRef.current && !isPickingRef.current) {
               const sens = sensitivityRef.current;
@@ -845,9 +882,9 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
 
               // Dispatch hover move events (including inside WeTalks iframe) and inspect interactive targets
               const cursorMovedEnough =
-                Math.hypot(nextX - lastMoveDispatchRef.current.x, nextY - lastMoveDispatchRef.current.y) > 3 &&
-                nowMs - lastMoveDispatchRef.current.at > 45;
-              const shouldProbeHover = cursorMovedEnough || nowMs - lastHoverProbeAtRef.current > 120;
+                Math.hypot(nextX - lastMoveDispatchRef.current.x, nextY - lastMoveDispatchRef.current.y) > 2 &&
+                nowMs - lastMoveDispatchRef.current.at > 40;
+              const shouldProbeHover = cursorMovedEnough || nowMs - lastHoverProbeAtRef.current > 50;
 
               if (shouldProbeHover) {
                 lastHoverProbeAtRef.current = nowMs;
@@ -938,7 +975,12 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
                 const dwellCooldown = canAutoOpenAppIcon ? APP_ICON_COOLDOWN_MS : DWELL_COOLDOWN_MS;
                 const dwellAnchor = dwellAnchorRef.current;
                 const movedFromAnchor = Math.hypot(nextX - dwellAnchor.x, nextY - dwellAnchor.y);
-                if (movedFromAnchor > DWELL_RADIUS_PX || dwellAnchor.startedAt === 0) {
+                // Keep app-icon timer running steadily as long as pointer stays over the same app icon
+                const shouldResetAnchor = canAutoOpenAppIcon
+                  ? dwellAnchor.startedAt === 0
+                  : movedFromAnchor > DWELL_RADIUS_PX || dwellAnchor.startedAt === 0;
+
+                if (shouldResetAnchor) {
                   dwellAnchorRef.current = { x: nextX, y: nextY, startedAt: nowMs };
                   setDwellProgress(0);
                 } else if (nowMs - lastDwellClickAtRef.current > dwellCooldown) {
@@ -971,8 +1013,6 @@ export const FaceTrackerController: React.FC<FaceTrackerControllerProps> = ({
               setDwellProgress(0);
             }
           } else {
-            setFaceDetected(false);
-            setFaceDot(null);
             setDwellProgress(0);
           }
         }

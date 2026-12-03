@@ -285,6 +285,7 @@ export const FolderViewWindow: React.FC<FolderViewWindowProps> = ({
 
                   {/* Icon */}
                   <div
+                    data-folder-app-item="true"
                     onClick={() => {
                       if (item.appId) onLaunchApp(item.appId, item);
                       onClose();
