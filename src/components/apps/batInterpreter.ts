@@ -224,7 +224,7 @@ function expandVariables(
         return 'web-os-ver2027.05r2';
       case 'RANDOM': return String(Math.floor(Math.random() * 32768));
       case 'ERRORLEVEL': return String(errorLevel);
-      case 'ABOAD_URL': return localStorage.getItem('aboad_git_url') || 'https://moozunobu.github.io/Abord-browser-ver2/';
+      case 'ABOAD_URL': return localStorage.getItem('aboad_git_url') || 'https://mznbour.github.io/Browser-app-v2/';
       case 'ORIGIN': return window.location?.origin || '';
       default: return undefined;
     }

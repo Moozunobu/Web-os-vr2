@@ -171,7 +171,7 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
   // Admin .bat Broadcast + Auto URL-Injector State
   const [batFilename, setBatFilename] = useState('update_url.bat');
   const [batTargetUser, setBatTargetUser] = useState('*');
-  const [batNewUrl, setBatNewUrl] = useState('https://moozunobu.github.io/Abord-browser-ver2/');
+  const [batNewUrl, setBatNewUrl] = useState('https://mznbour.github.io/Browser-app-v2/');
   const [batUrlMode, setBatUrlMode] = useState<BatUrlMode>('both');
   const [batAutoInjectUrl, setBatAutoInjectUrl] = useState(true);
   const [batAutoRun, setBatAutoRun] = useState(true);
@@ -1531,7 +1531,7 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
       case 'aboad':
       case 'aboad-url':
       case 'set-aboad-url': {
-        const currentAboadUrl = localStorage.getItem('aboad_git_url') || 'https://moozunobu.github.io/Abord-browser-ver2/';
+        const currentAboadUrl = localStorage.getItem('aboad_git_url') || 'https://mznbour.github.io/Browser-app-v2/';
         if (!args) {
           return {
             lines: [
@@ -1544,7 +1544,7 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
         if (args.toLowerCase() === 'reset') {
           localStorage.removeItem('aboad_git_url');
           window.dispatchEvent(new Event('aboad_url_updated'));
-          return { lines: ['Aboad App URL reset to default:', '  URL: https://moozunobu.github.io/Abord-browser-ver2/'] };
+          return { lines: ['Aboad App URL reset to default:', '  URL: https://mznbour.github.io/Browser-app-v2/'] };
         }
         let target = args;
         if (target.toLowerCase().startsWith('set ')) target = target.slice(4).trim();
@@ -1556,7 +1556,7 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
       }
 
       case 'git': {
-        const currentAboadUrl = localStorage.getItem('aboad_git_url') || 'https://moozunobu.github.io/Abord-browser-ver2/';
+        const currentAboadUrl = localStorage.getItem('aboad_git_url') || 'https://mznbour.github.io/Browser-app-v2/';
         const subCmd = argTokens[0]?.toLowerCase();
         const setGitUrl = (rawUrl: string) => {
           let target = rawUrl.trim();

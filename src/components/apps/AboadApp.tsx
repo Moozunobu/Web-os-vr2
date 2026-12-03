@@ -1,11 +1,16 @@
 import React, { useEffect, useRef } from 'react';
 
-const ABOAD_DEFAULT_URL = 'https://moozunobu.github.io/Abord-browser-ver2/';
+const ABOAD_DEFAULT_URL = 'https://mznbour.github.io/Browser-app-v2/';
 
 const getSanitizedUrl = () => {
   try {
     const saved = localStorage.getItem('aboad_git_url');
-    if (!saved || saved.includes('web-os-ver') || saved.includes('noob-web-os-ver')) {
+    if (
+      !saved ||
+      saved.includes('web-os-ver') ||
+      saved.includes('noob-web-os-ver') ||
+      saved.includes('moozunobu.github.io/Abord-browser-ver2')
+    ) {
       localStorage.removeItem('aboad_git_url');
       return ABOAD_DEFAULT_URL;
     }

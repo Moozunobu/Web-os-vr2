@@ -90,6 +90,7 @@ export const CHAT_APP_HTML = `<!DOCTYPE html>
     .msg-reply-quote-text { color: #334155; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
     .msg-meta { font-size: 9px; color: rgba(255,255,255,0.88); flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; align-items: flex-end; min-width: 34px; }
     .msg.other .msg-meta { align-items: flex-start; }
+    .msg-time { white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,0.28); }
     .msg-reply-btn {
       background: rgba(255,255,255,0.22); color: #fff; border: 1px solid rgba(255,255,255,0.3);
       border-radius: 10px; padding: 1px 6px; font-size: 10px; font-weight: bold; cursor: pointer;
@@ -948,31 +949,79 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       const ACTIVE_VIEWING_ROOM_KEY = 'wetalks_active_viewing_room';
       const PENDING_OPEN_ROOM_KEY = 'wetalks_pending_open_room';
       const seenMessageIds = new Set();
+      let sharedNotifiedSetCache = null;
+      let notifiedFlushTimer = null;
+      let notifiedDirty = false;
 
       function getSharedNotifiedSet() {
+        if (sharedNotifiedSetCache) return sharedNotifiedSetCache;
+        const set = new Set();
         try {
           const raw = localStorage.getItem(NOTIFIED_IDS_KEY);
           if (raw) {
             const arr = JSON.parse(raw);
-            if (Array.isArray(arr)) return new Set(arr.map(String));
+            if (Array.isArray(arr)) {
+              for (let i = 0; i < arr.length; i++) {
+                if (arr[i]) set.add(String(arr[i]));
+              }
+            }
           }
         } catch (e) {}
-        return new Set();
+        sharedNotifiedSetCache = set;
+        return set;
+      }
+
+      function flushNotifiedIds() {
+        if (notifiedFlushTimer) {
+          clearTimeout(notifiedFlushTimer);
+          notifiedFlushTimer = null;
+        }
+        if (!notifiedDirty || !sharedNotifiedSetCache) return;
+        notifiedDirty = false;
+        try {
+          const arr = Array.from(sharedNotifiedSetCache);
+          const trimmed = arr.length > 400 ? arr.slice(arr.length - 400) : arr;
+          if (trimmed.length < arr.length) {
+            sharedNotifiedSetCache = new Set(trimmed);
+          }
+          localStorage.setItem(NOTIFIED_IDS_KEY, JSON.stringify(trimmed));
+        } catch (e) {}
+      }
+
+      function scheduleNotifiedFlush() {
+        notifiedDirty = true;
+        if (notifiedFlushTimer) return;
+        notifiedFlushTimer = setTimeout(flushNotifiedIds, 250);
+      }
+
+      function markMessagesNotifiedBatch(msgIds) {
+        if (!Array.isArray(msgIds) || msgIds.length === 0) return;
+        const set = getSharedNotifiedSet();
+        let added = false;
+        for (let i = 0; i < msgIds.length; i++) {
+          const msgId = msgIds[i];
+          if (!msgId) continue;
+          const idStr = String(msgId);
+          seenMessageIds.add(idStr);
+          if (!set.has(idStr)) {
+            set.add(idStr);
+            added = true;
+          }
+        }
+        if (added) {
+          scheduleNotifiedFlush();
+        }
       }
 
       function markMessageNotified(msgId) {
         if (!msgId) return;
         const idStr = String(msgId);
         seenMessageIds.add(idStr);
-        try {
-          const set = getSharedNotifiedSet();
-          if (!set.has(idStr)) {
-            set.add(idStr);
-            const arr = Array.from(set);
-            const trimmed = arr.length > 400 ? arr.slice(arr.length - 400) : arr;
-            localStorage.setItem(NOTIFIED_IDS_KEY, JSON.stringify(trimmed));
-          }
-        } catch (e) {}
+        const set = getSharedNotifiedSet();
+        if (!set.has(idStr)) {
+          set.add(idStr);
+          scheduleNotifiedFlush();
+        }
       }
 
       function isMessageAlreadySeen(msgId) {
@@ -990,11 +1039,18 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       try {
         const db = getLocalDB();
         if (db && db.messages) {
+          const initialIds = [];
           Object.keys(db.messages).forEach(roomId => {
-            db.messages[roomId].forEach(m => {
-              if (m && m.id) markMessageNotified(m.id);
-            });
+            const list = db.messages[roomId];
+            if (Array.isArray(list)) {
+              for (let i = 0; i < list.length; i++) {
+                if (list[i] && list[i].id) initialIds.push(list[i].id);
+              }
+            }
           });
+          if (initialIds.length > 0) {
+            markMessagesNotifiedBatch(initialIds);
+          }
         }
       } catch (e) {}
 
@@ -1074,20 +1130,32 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         return { rooms, messages: outMsgs };
       }
 
-      function saveLocalDB(db) {
-        if (!db || typeof db !== 'object') return;
-        memoryDbFallback = db;
-        try {
-          localStorage.setItem(DB_KEY, JSON.stringify(db));
-          return;
-        } catch (e) {}
+      let storageNeedsCompact = false;
+      let saveDbTimer = null;
+      let pendingDbForSave = null;
 
-        // Quota recovery: progressively prune old cached images/messages in localStorage without mutating memoryDbFallback
+      function flushLocalDB() {
+        if (saveDbTimer) {
+          clearTimeout(saveDbTimer);
+          saveDbTimer = null;
+        }
+        const db = pendingDbForSave || memoryDbFallback;
+        pendingDbForSave = null;
+        if (!db || typeof db !== 'object') return;
+
+        if (!storageNeedsCompact) {
+          try {
+            localStorage.setItem(DB_KEY, JSON.stringify(db));
+            return;
+          } catch (e) {
+            storageNeedsCompact = true;
+          }
+        }
+
+        // Fast quota recovery: try at most one compact image plan, then metadata-only fallback
         const compactPlans = [
-          [12, 120, false],
           [4, 60, false],
-          [0, 40, true],
-          [0, 15, true]
+          [0, 25, true]
         ];
         for (let i = 0; i < compactPlans.length; i++) {
           const [maxImgs, maxMsgs, pendingOnly] = compactPlans[i];
@@ -1097,6 +1165,18 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
             return;
           } catch (err) {}
         }
+      }
+
+      function saveLocalDB(db, immediate = false) {
+        if (!db || typeof db !== 'object') return;
+        memoryDbFallback = db;
+        pendingDbForSave = db;
+        if (immediate) {
+          flushLocalDB();
+          return;
+        }
+        if (saveDbTimer) return;
+        saveDbTimer = setTimeout(flushLocalDB, 250);
       }
 
       const SESSION_USER_KEY = 'wetalks_session_user';
@@ -1656,43 +1736,97 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         return true;
       }
 
-      function markMessageAsReadLocal(msgId, count) {
+      let readMapCache = null;
+      let readMapDirty = false;
+      let readMapFlushTimer = null;
+
+      function getReadMapCache() {
+        if (readMapCache) return readMapCache;
         let map = {};
         try {
           const raw = localStorage.getItem(READ_MAP_KEY);
-          if (raw) map = JSON.parse(raw);
-        } catch(e) {}
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              const keys = Object.keys(parsed);
+              if (keys.length > 400) {
+                const trimmed = {};
+                for (let i = keys.length - 400; i < keys.length; i++) {
+                  trimmed[keys[i]] = parsed[keys[i]];
+                }
+                map = trimmed;
+              } else {
+                map = parsed;
+              }
+            }
+          }
+        } catch (e) {}
+        readMapCache = map;
+        return map;
+      }
+
+      function flushReadMap() {
+        if (readMapFlushTimer) {
+          clearTimeout(readMapFlushTimer);
+          readMapFlushTimer = null;
+        }
+        if (!readMapDirty || !readMapCache) return;
+        readMapDirty = false;
+        try {
+          const keys = Object.keys(readMapCache);
+          if (keys.length > 400) {
+            const trimmed = {};
+            for (let i = keys.length - 400; i < keys.length; i++) {
+              trimmed[keys[i]] = readMapCache[keys[i]];
+            }
+            readMapCache = trimmed;
+          }
+          localStorage.setItem(READ_MAP_KEY, JSON.stringify(readMapCache));
+        } catch (e) {}
+      }
+
+      function scheduleReadMapFlush() {
+        readMapDirty = true;
+        if (readMapFlushTimer) return;
+        readMapFlushTimer = setTimeout(flushReadMap, 250);
+      }
+
+      function markMessageAsReadLocal(msgId, count) {
+        if (!msgId || !count) return false;
+        const map = getReadMapCache();
         if (!map[msgId] || map[msgId] < count) {
           map[msgId] = count;
-          localStorage.setItem(READ_MAP_KEY, JSON.stringify(map));
+          scheduleReadMapFlush();
           return true;
         }
         return false;
       }
 
       function getMessageReadCountLocal(msgId) {
-        let map = {};
-        try {
-          const raw = localStorage.getItem(READ_MAP_KEY);
-          if (raw) map = JSON.parse(raw);
-        } catch(e) {}
+        if (!msgId) return 0;
+        const map = getReadMapCache();
         return map[msgId] || 0;
       }
 
       function startLocalPresence() {
         if (localPresenceInterval) clearInterval(localPresenceInterval);
         localPresenceInterval = setInterval(() => {
-          if (!activeRoomId) return;
-          let data = {};
-          try {
-            const raw = localStorage.getItem(ACTIVE_USERS_KEY);
-            if (raw) data = JSON.parse(raw);
-          } catch(e) {}
-          if (!data[activeRoomId]) data[activeRoomId] = {};
-          data[activeRoomId][getSessionUser()] = Date.now();
-          localStorage.setItem(ACTIVE_USERS_KEY, JSON.stringify(data));
+          if (!activeRoomId || currentView !== 'chat') return;
+          if (typeof document !== 'undefined' && document.hidden) return;
+          if (!supabaseClient && !(serverRoomMembers && serverRoomMembers.length > 0)) {
+            try {
+              let data = {};
+              try {
+                const raw = localStorage.getItem(ACTIVE_USERS_KEY);
+                if (raw) data = JSON.parse(raw) || {};
+              } catch (e) {}
+              if (!data[activeRoomId]) data[activeRoomId] = {};
+              data[activeRoomId][getSessionUser()] = Date.now();
+              localStorage.setItem(ACTIVE_USERS_KEY, JSON.stringify(data));
+            } catch (e) {}
+          }
           updateReadReceipts();
-        }, 1000);
+        }, 1500);
       }
 
       function stopLocalPresence() {
@@ -1701,15 +1835,15 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           localPresenceInterval = null;
         }
         if (!activeRoomId) return;
-        let data = {};
         try {
+          let data = {};
           const raw = localStorage.getItem(ACTIVE_USERS_KEY);
-          if (raw) data = JSON.parse(raw);
-        } catch(e) {}
-        if (data[activeRoomId]) {
-          delete data[activeRoomId][getSessionUser()];
-          localStorage.setItem(ACTIVE_USERS_KEY, JSON.stringify(data));
-        }
+          if (raw) data = JSON.parse(raw) || {};
+          if (data[activeRoomId]) {
+            delete data[activeRoomId][getSessionUser()];
+            localStorage.setItem(ACTIVE_USERS_KEY, JSON.stringify(data));
+          }
+        } catch (e) {}
       }
 
       function getActiveOtherUsersInRoom(myName) {
@@ -1763,30 +1897,30 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
       function updateReadReceipts() {
         const myName = getSessionUser();
-        if (!activeRoomId || !myName || myName === 'ゲスト') return;
+        if (!activeRoomId || currentView !== 'chat' || !myName || myName === 'ゲスト') return;
         const activeOthers = getActiveOtherUsersInRoom(myName);
         const otherActiveCount = activeOthers.length;
         const db = getLocalDB();
         const msgs = (db.messages && db.messages[activeRoomId]) || [];
         const msgMap = new Map();
-        msgs.forEach(m => { if (m && m.id) msgMap.set(String(m.id), m); });
+        for (let i = 0; i < msgs.length; i++) {
+          const m = msgs[i];
+          if (m && m.id) msgMap.set(String(m.id), m);
+        }
         const isDirect = isCurrentRoomDirect();
 
         if (otherActiveCount > 0) {
-          let changed = false;
-          msgs.forEach(m => {
+          for (let i = 0; i < msgs.length; i++) {
+            const m = msgs[i];
             if (m && !m._pendingSync && m.sender === myName) {
-              if (markMessageAsReadLocal(String(m.id), otherActiveCount)) {
-                changed = true;
-              }
+              markMessageAsReadLocal(String(m.id), otherActiveCount);
             }
-          });
-          if (changed && !supabaseClient) {
-            saveLocalDB(db);
           }
         }
 
-        document.querySelectorAll('.msg.me').forEach(el => {
+        const myEls = DOM.messageContainer ? DOM.messageContainer.querySelectorAll('.msg.me') : [];
+        for (let i = 0; i < myEls.length; i++) {
+          const el = myEls[i];
           const msgId = el.getAttribute('data-msgid');
           const msg = msgId ? msgMap.get(String(msgId)) : null;
           if (msg) {
@@ -1798,11 +1932,14 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           const info = getMessageReadDisplay(msg || { id: msgId, sender: myName }, myName, activeOthers, isDirect);
           const readStatusEl = el.querySelector('.msg-read-status');
           if (readStatusEl) {
-            readStatusEl.textContent = info.text;
-            readStatusEl.title = info.title;
-            readStatusEl.classList.toggle('has-readers', Boolean(info.title && !isDirect));
+            if (readStatusEl.textContent !== info.text) readStatusEl.textContent = info.text;
+            if (readStatusEl.title !== info.title) readStatusEl.title = info.title;
+            const shouldHaveReaders = Boolean(info.title && !isDirect);
+            if (readStatusEl.classList.contains('has-readers') !== shouldHaveReaders) {
+              readStatusEl.classList.toggle('has-readers', shouldHaveReaders);
+            }
           }
-        });
+        }
       }
 
       const lastMarkReadAtByRoom = new Map();
@@ -2145,6 +2282,17 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       let wetalksSyncAbort = null;
       let wetalksSyncTimer = null;
       let wetalksGlobalSyncAfter = '';
+      let wetalksSyncGen = 0;
+      const renderedMsgIds = new Set();
+      const renderedMsgElMap = new Map();
+
+      function clearRenderedMessagesDOM() {
+        renderedMsgIds.clear();
+        renderedMsgElMap.clear();
+        if (DOM.messageContainer) {
+          DOM.messageContainer.innerHTML = '';
+        }
+      }
 
       function applyIncomingRoomMessages(targetRoomId, rawMsgs, readUpdates = null) {
         if (!targetRoomId) return;
@@ -2199,21 +2347,24 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           }
           let hasNew = false;
           const currentRoomTitle = (DOM.titleText && DOM.titleText.textContent) || '';
+          const frag = document.createDocumentFragment();
           normalizedApi.forEach(msg => {
             checkAndNotifyNewMessage(msg, currentRoomTitle);
-            const existingEl = DOM.messageContainer && Array.from(DOM.messageContainer.children).find(el => el.getAttribute('data-msgid') === String(msg.id));
+            const idStr = String(msg.id);
+            const existingEl = renderedMsgElMap.get(idStr);
             if (!existingEl) {
-              appendMessageBubble(msg);
+              appendMessageBubble(msg, frag);
               hasNew = true;
             } else {
               const staleErr = existingEl.querySelector('.msg-sync-error');
               if (staleErr) staleErr.remove();
             }
           });
-          updateReadReceipts();
           if (hasNew && DOM.messageContainer) {
+            DOM.messageContainer.appendChild(frag);
             DOM.messageContainer.scrollTop = DOM.messageContainer.scrollHeight;
           }
+          updateReadReceipts();
         }
       }
 
@@ -2281,12 +2432,13 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
               let hasNew = false;
               const currentRoomTitle = (DOM.titleText && DOM.titleText.textContent) || '';
+              const frag = document.createDocumentFragment();
               normalizedApi.forEach(msg => {
                 if (msg && msg.id) {
                   checkAndNotifyNewMessage(msg, currentRoomTitle);
-                  const existingEl = DOM.messageContainer && Array.from(DOM.messageContainer.children).find(el => el.getAttribute('data-msgid') === String(msg.id));
+                  const existingEl = renderedMsgElMap.get(String(msg.id));
                   if (!existingEl) {
-                    appendMessageBubble(msg);
+                    appendMessageBubble(msg, frag);
                     hasNew = true;
                   } else {
                     const staleErr = existingEl.querySelector('.msg-sync-error');
@@ -2294,10 +2446,11 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
                   }
                 }
               });
-              updateReadReceipts();
               if (hasNew && DOM.messageContainer) {
+                DOM.messageContainer.appendChild(frag);
                 DOM.messageContainer.scrollTop = DOM.messageContainer.scrollHeight;
               }
+              updateReadReceipts();
             }
           }
           retryPendingMessagesForRoom(targetRoomId);
@@ -2329,6 +2482,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           }).slice(0, 10);
 
           let unreadChanged = false;
+          const seedBatchIds = [];
           await Promise.allSettled(candidates.map(async (room) => {
             try {
               const rawApiMsgs = await callServerAPI('/api/wetalks/messages/' + encodeURIComponent(room.id) + '?summary=1');
@@ -2348,7 +2502,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
                   realUnread++;
                 }
                 if (isSeedPass) {
-                  markMessageNotified(msg.id);
+                  seedBatchIds.push(msg.id);
                   return;
                 }
                 if (!isMessageAlreadySeen(msg.id)) {
@@ -2362,6 +2516,9 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
               }
             } catch (e) {}
           }));
+          if (seedBatchIds.length > 0) {
+            markMessagesNotifiedBatch(seedBatchIds);
+          }
           if (unreadChanged && currentView === 'lobby') {
             await renderLobby();
           }
@@ -2819,7 +2976,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         serverRoomMembers = [];
         roomPresenceMembers = [];
         if (DOM.messageContainer) {
-          DOM.messageContainer.innerHTML = '';
+          clearRenderedMessagesDOM();
           DOM.messageContainer.scrollTop = 0;
         }
         clearPendingChatImage();
@@ -3795,10 +3952,13 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       }
 
       function formatTime(createdAt) {
-        const date = createdAt ? new Date(createdAt) : new Date();
+        const parsed = createdAt ? new Date(createdAt) : new Date();
+        const date = isNaN(parsed.getTime()) ? new Date() : parsed;
+        const month = date.getMonth() + 1;
+        const day = date.getDate();
         const hrs = String(date.getHours()).padStart(2, '0');
         const mins = String(date.getMinutes()).padStart(2, '0');
-        return hrs + ':' + mins;
+        return month + '月' + day + '日 ' + hrs + ':' + mins;
       }
 
       async function renderMessages() {
@@ -3808,17 +3968,19 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         const isSwitchingRoom = renderedChatRoomId !== targetRoomId;
 
         if (DOM.messageContainer && isSwitchingRoom) {
-          DOM.messageContainer.innerHTML = '';
+          clearRenderedMessagesDOM();
           DOM.messageContainer.scrollTop = 0;
           renderedChatRoomId = targetRoomId;
         }
 
-        // 1. Instant local render
+        // 1. Instant local render via single DocumentFragment
         const localMsgs = (getLocalDB().messages && getLocalDB().messages[targetRoomId]) || [];
         if (DOM.messageContainer && (DOM.messageContainer.children.length === 0 || isSwitchingRoom)) {
-          DOM.messageContainer.innerHTML = '';
+          clearRenderedMessagesDOM();
           if (localMsgs.length > 0) {
-            localMsgs.forEach(msg => appendMessageBubble(msg));
+            const frag = document.createDocumentFragment();
+            localMsgs.forEach(msg => appendMessageBubble(msg, frag));
+            DOM.messageContainer.appendChild(frag);
             DOM.messageContainer.scrollTop = DOM.messageContainer.scrollHeight;
           }
         }
@@ -3934,17 +4096,74 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
         if (seq !== renderMessagesSeq || targetRoomId !== activeRoomId || currentView !== 'chat') return;
         renderedChatRoomId = targetRoomId;
-        DOM.messageContainer.innerHTML = '';
-        msgs.forEach(msg => {
-          // Seed existing room history without firing notifications when opening a room
-          if (msg && msg.id) markMessageNotified(msg.id);
-          appendMessageBubble(msg);
-        });
+
+        const batchIds = [];
+        for (let i = 0; i < msgs.length; i++) {
+          if (msgs[i] && msgs[i].id) batchIds.push(msgs[i].id);
+        }
+        if (batchIds.length > 0) {
+          markMessagesNotifiedBatch(batchIds);
+        }
+
+        // Incremental patch if already rendered bubbles match prefix (avoids re-decoding all images)
+        let canIncrementalPatch = DOM.messageContainer && renderedMsgIds.size > 0 && msgs.length >= renderedMsgIds.size;
+        if (canIncrementalPatch) {
+          for (const existingId of renderedMsgIds) {
+            if (!batchIds.some(id => String(id) === existingId)) {
+              canIncrementalPatch = false;
+              break;
+            }
+          }
+          if (canIncrementalPatch) {
+            for (let i = 0; i < msgs.length; i++) {
+              const m = msgs[i];
+              if (!m || !m.id) continue;
+              const el = renderedMsgElMap.get(String(m.id));
+              if (el) {
+                const hasImgNow = typeof m.image_base64 === 'string' && /^data:image[/]/i.test(m.image_base64.trim());
+                const hadImgBefore = Boolean(el.querySelector('.msg-image'));
+                if (hasImgNow !== hadImgBefore) {
+                  canIncrementalPatch = false;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        if (canIncrementalPatch && DOM.messageContainer) {
+          const frag = document.createDocumentFragment();
+          let addedCount = 0;
+          msgs.forEach(msg => {
+            if (!msg || !msg.id) return;
+            const idStr = String(msg.id);
+            const existingEl = renderedMsgElMap.get(idStr);
+            if (!existingEl) {
+              appendMessageBubble(msg, frag);
+              addedCount++;
+            } else if (!msg._syncError) {
+              const staleErr = existingEl.querySelector('.msg-sync-error');
+              if (staleErr) staleErr.remove();
+            }
+          });
+          if (addedCount > 0) {
+            DOM.messageContainer.appendChild(frag);
+            DOM.messageContainer.scrollTop = DOM.messageContainer.scrollHeight;
+          }
+        } else if (DOM.messageContainer) {
+          clearRenderedMessagesDOM();
+          if (msgs.length > 0) {
+            const frag = document.createDocumentFragment();
+            msgs.forEach(msg => appendMessageBubble(msg, frag));
+            DOM.messageContainer.appendChild(frag);
+          }
+          DOM.messageContainer.scrollTop = DOM.messageContainer.scrollHeight;
+        }
+
         if (isViewActiveForRead()) {
           markActiveRoomAsRead(targetRoomId, true);
         }
         updateReadReceipts();
-        DOM.messageContainer.scrollTop = DOM.messageContainer.scrollHeight;
         retryPendingMessagesForRoom(targetRoomId);
       }
 
@@ -4019,12 +4238,12 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       function isLikelyImageFile(file) {
         if (!file) return false;
         if (file.type && file.type.startsWith('image/')) return true;
-        return /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|jfif)$/i.test(String(file.name || ''));
+        return /[.](png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|jfif)$/i.test(String(file.name || ''));
       }
 
-      function compressBitmapOnCanvas(source, origWidth, origHeight, preferPng) {
+      async function compressBitmapOnCanvas(source, origWidth, origHeight, preferPng) {
         const MAX_SAFE_DATAURL_LEN = 650 * 1024;
-        const dimSteps = [1024, 800, 640];
+        const dimSteps = [960, 720];
         let bestUrl = '';
 
         for (let d = 0; d < dimSteps.length; d++) {
@@ -4047,18 +4266,20 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           if (!ctx) return '';
           ctx.drawImage(source, 0, 0, w, h);
 
-          if (d === 0 && preferPng) {
+          if (d === 0 && preferPng && w * h <= 640 * 640) {
             const pngUrl = canvas.toDataURL('image/png');
             if (pngUrl && pngUrl.length <= 420 * 1024) return pngUrl;
+            await new Promise(r => setTimeout(r, 0));
           }
 
-          const qualities = [0.82, 0.70, 0.58];
+          const qualities = d === 0 ? [0.78, 0.62] : [0.70, 0.56];
           for (let q = 0; q < qualities.length; q++) {
             const jpegUrl = canvas.toDataURL('image/jpeg', qualities[q]);
             if (jpegUrl) {
               bestUrl = jpegUrl;
               if (jpegUrl.length <= MAX_SAFE_DATAURL_LEN) return jpegUrl;
             }
+            await new Promise(r => setTimeout(r, 0));
           }
         }
         return bestUrl;
@@ -4088,7 +4309,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
               if (typeof createImageBitmap === 'function') {
                 try {
                   const bmp = await createImageBitmap(file);
-                  const out = compressBitmapOnCanvas(bmp, bmp.width, bmp.height, preferPng);
+                  const out = await compressBitmapOnCanvas(bmp, bmp.width, bmp.height, preferPng);
                   try { if (typeof bmp.close === 'function') bmp.close(); } catch (e) {}
                   if (out) {
                     resolve(out);
@@ -4096,14 +4317,14 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
                   }
                 } catch (e) {}
               }
-              if (/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,/i.test(rawDataUrl) && rawDataUrl.length <= 900 * 1024) {
+              if (/^data:image[/](png|jpeg|jpg|gif|webp|bmp);base64,/i.test(rawDataUrl) && rawDataUrl.length <= 900 * 1024) {
                 resolve(rawDataUrl);
                 return;
               }
               reject(new Error('この画像形式は読み込めませんでした。PNG/JPEG/WebPをお試しください。'));
             };
-            img.onload = () => {
-              const outUrl = compressBitmapOnCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height, preferPng);
+            img.onload = async () => {
+              const outUrl = await compressBitmapOnCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height, preferPng);
               if (outUrl) {
                 resolve(outUrl);
               } else if (rawDataUrl.length <= 900 * 1024) {
@@ -4118,9 +4339,10 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         });
       }
 
-      function appendMessageBubble(msg) {
+      function appendMessageBubble(msg, targetContainer = null) {
         if (!msg || !DOM.messageContainer) return;
-        if (msg.id && Array.from(DOM.messageContainer.children).some(el => el.getAttribute('data-msgid') === String(msg.id))) {
+        const msgIdStr = msg.id ? String(msg.id) : '';
+        if (msgIdStr && renderedMsgIds.has(msgIdStr)) {
           return;
         }
         const isMe = msg.sender === getSessionUser();
@@ -4145,6 +4367,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         // Clickable custom profile avatar next to message bubbles
         const avatarImg = document.createElement('img');
         avatarImg.className = 'msg-avatar';
+        avatarImg.decoding = 'async';
         avatarImg.title = isMe ? 'プロフィールを編集' : (msg.sender + ' のメニューを開く');
         avatarImg.src = getAvatarDataUri(msg.sender);
         avatarImg.addEventListener('click', (e) => {
@@ -4170,9 +4393,8 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           quoteEl.addEventListener('click', (e) => {
             e.stopPropagation();
             if (!msg.reply_to || !msg.reply_to.id || !DOM.messageContainer) return;
-            const targetEl = Array.from(DOM.messageContainer.children).find(
-              el => el.getAttribute('data-msgid') === String(msg.reply_to.id)
-            );
+            const targetEl = renderedMsgElMap.get(String(msg.reply_to.id)) ||
+              Array.from(DOM.messageContainer.children).find(el => el.getAttribute('data-msgid') === String(msg.reply_to.id));
             if (targetEl) {
               targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
               targetEl.classList.add('highlight-flash');
@@ -4183,11 +4405,13 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         }
 
         const normalizedImgSrc = typeof msg.image_base64 === 'string' ? msg.image_base64.trim() : '';
-        const hasValidImage = /^data:image\//i.test(normalizedImgSrc);
+        const hasValidImage = /^data:image[/]/i.test(normalizedImgSrc);
         if (hasValidImage) {
           bubble.classList.add('has-image');
           const imgEl = document.createElement('img');
           imgEl.className = 'msg-image';
+          imgEl.decoding = 'async';
+          imgEl.loading = 'lazy';
           imgEl.src = msg.image_base64;
           imgEl.alt = '送信画像';
           imgEl.addEventListener('click', () => {
@@ -4246,6 +4470,12 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         const time = document.createElement('div');
         time.className = 'msg-time';
         time.textContent = formatTime(msg.created_at);
+        try {
+          const fullDt = msg.created_at ? new Date(msg.created_at) : new Date();
+          if (!isNaN(fullDt.getTime())) {
+            time.title = fullDt.toLocaleString('ja-JP');
+          }
+        } catch (e) {}
         meta.appendChild(readStatus);
         meta.appendChild(time);
         if (msg._syncError) {
@@ -4254,7 +4484,11 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         msgRow.appendChild(bubble);
         msgRow.appendChild(meta);
         msgDiv.appendChild(msgRow);
-        DOM.messageContainer.appendChild(msgDiv);
+        if (msgIdStr) {
+          renderedMsgIds.add(msgIdStr);
+          renderedMsgElMap.set(msgIdStr, msgDiv);
+        }
+        (targetContainer || DOM.messageContainer).appendChild(msgDiv);
       }
 
       const syncingPendingMsgIds = new Set();
@@ -4293,7 +4527,8 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       }
 
       function updateMessageSyncDomState(msgId, ok, status, errMsg) {
-        const domEl = DOM.messageContainer && Array.from(DOM.messageContainer.children).find(el => el.getAttribute('data-msgid') === String(msgId));
+        const domEl = renderedMsgElMap.get(String(msgId)) ||
+          (DOM.messageContainer && Array.from(DOM.messageContainer.children).find(el => el.getAttribute('data-msgid') === String(msgId)));
         if (!domEl) return;
         const metaEl = domEl.querySelector('.msg-meta');
         if (!metaEl) return;
@@ -4500,7 +4735,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
         if (!db.messages) db.messages = {};
         if (!db.messages[targetRoomId]) db.messages[targetRoomId] = [];
         db.messages[targetRoomId].push(newMsg);
-        saveLocalDB(db);
+        saveLocalDB(db, true);
 
         checkAndNotifyNewMessage(newMsg);
         appendMessageBubble(newMsg);
@@ -5970,19 +6205,32 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       DOM.inputNewRoomName.addEventListener('keydown', e => { if (e.key === 'Enter') createRoom(); });
 
       window.addEventListener('storage', e => {
+        if (e.key === NOTIFIED_IDS_KEY) {
+          sharedNotifiedSetCache = null;
+        }
+        if (e.key === READ_MAP_KEY) {
+          readMapCache = null;
+        }
         if (e.key === DB_KEY) {
           try {
-            const db = JSON.parse(e.newValue || localStorage.getItem(DB_KEY));
+            const rawVal = e.newValue || localStorage.getItem(DB_KEY);
+            const db = rawVal ? JSON.parse(rawVal) : null;
             const me = getSessionUser();
             if (db && db.messages && me && me !== 'ゲスト') {
+              const notifyQueue = [];
               Object.keys(db.messages).forEach(roomId => {
                 const roomObj = Array.isArray(db.rooms) ? db.rooms.find(r => r && r.id === roomId) : null;
                 if (roomObj && isUserInRoom(roomObj, me)) {
-                  db.messages[roomId].forEach(msg => {
-                    checkAndNotifyNewMessage(msg);
-                  });
+                  const arr = db.messages[roomId];
+                  const start = Math.max(0, arr.length - 15);
+                  for (let i = start; i < arr.length; i++) {
+                    notifyQueue.push(arr[i]);
+                  }
                 }
               });
+              for (let i = 0; i < notifyQueue.length; i++) {
+                checkAndNotifyNewMessage(notifyQueue[i]);
+              }
             }
           } catch(err){}
           if (currentView === 'lobby') renderLobby();
@@ -7897,6 +8145,9 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
       const clearActiveViewingRoom = () => {
         try { localStorage.setItem(ACTIVE_VIEWING_ROOM_KEY, ''); } catch (e) {}
+        flushLocalDB();
+        flushNotifiedIds();
+        flushReadMap();
       };
       window.addEventListener('beforeunload', () => {
         leaveVideoCall(true);
@@ -8170,6 +8421,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
       function restartWetalksSyncLoop() {
         if (wetalksSyncSupported === false) return;
         if (typeof document !== 'undefined' && document.hidden) return;
+        wetalksSyncGen++;
         if (wetalksSyncAbort) {
           try { wetalksSyncAbort.abort(); } catch(e) {}
           wetalksSyncAbort = null;
@@ -8178,14 +8430,21 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
           clearTimeout(wetalksSyncTimer);
           wetalksSyncTimer = null;
         }
+        const scheduledGen = wetalksSyncGen;
         wetalksSyncTimer = setTimeout(() => {
+          if (scheduledGen !== wetalksSyncGen) return;
           runWetalksSyncLoop();
-        }, 50);
+        }, 60);
       }
 
       async function runWetalksSyncLoop() {
         if (typeof document !== 'undefined' && document.hidden) {
           return;
+        }
+        const myGen = wetalksSyncGen;
+        if (wetalksSyncTimer) {
+          clearTimeout(wetalksSyncTimer);
+          wetalksSyncTimer = null;
         }
         const myName = getSessionUser();
         const token = getAuthToken();
@@ -8228,7 +8487,11 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
 
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         wetalksSyncAbort = controller;
-        const timeoutTimer = controller ? setTimeout(() => controller.abort(), waitMs + 5000) : null;
+        let isTimeoutAbort = false;
+        const timeoutTimer = controller ? setTimeout(() => {
+          isTimeoutAbort = true;
+          try { controller.abort(); } catch (err) {}
+        }, waitMs + 5000) : null;
         const usedCfBase = isCf ? getCloudflareUrl() : '';
 
         try {
@@ -8239,6 +8502,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
             headers,
             signal: controller ? controller.signal : undefined
           });
+          if (myGen !== wetalksSyncGen) return;
           if (resp.status === 404) {
             wetalksSyncSupported = false;
             return;
@@ -8261,6 +8525,7 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
             return;
           }
           const data = await resp.json();
+          if (myGen !== wetalksSyncGen) return;
           syncErrStreak = 0;
           rateLimitCooldownUntil = 0;
           wetalksSyncSupported = true;
@@ -8277,9 +8542,13 @@ CREATE TABLE IF NOT EXISTS wetalks_call_signals (id INTEGER PRIMARY KEY AUTOINCR
             } catch (e) {}
           }
 
-          const nextDelay = isCf ? (currentView === 'chat' ? 2500 : 4000) : 120;
+          const nextDelay = isCf ? (currentView === 'chat' ? 2500 : 4000) : 180;
           wetalksSyncTimer = setTimeout(runWetalksSyncLoop, nextDelay);
         } catch(e) {
+          // Deliberate abort from restartWetalksSyncLoop() should exit cleanly without backoff/CF rotation
+          if (myGen !== wetalksSyncGen || (e && e.name === 'AbortError' && !isTimeoutAbort)) {
+            return;
+          }
           syncErrStreak = Math.min(syncErrStreak + 1, 5);
           if (isCf && usedCfBase) {
             const nextBase = rotateCfUrlOnRateLimit(usedCfBase, 120000);
